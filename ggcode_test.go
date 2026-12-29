@@ -1,0 +1,332 @@
+package ggcode_test
+
+import (
+	"context"
+	"errors"
+	"image/color"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ggstaxx/ggcode"
+	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ggstaxx/ggcode/treesitter"
+	"github.com/ironpark/ggui"
+	"github.com/ironpark/ggui/ui"
+	"github.com/ironpark/ggui/ui/theme"
+	"github.com/ironpark/ggui/widget"
+)
+
+func TestThemePaletteLightAndDark(t *testing.T) {
+	t.Parallel()
+	light := ggcode.ThemePalette(*theme.Default())
+	dark := ggcode.ThemePalette(*theme.Dark())
+
+	if !light.SyntaxStyle(syntax.TokenPlain).IsZero() || !dark.SyntaxStyle(syntax.TokenPlain).IsZero() {
+		t.Fatal("TokenPlain must return zero Style")
+	}
+	for _, tok := range []syntax.Token{
+		syntax.TokenComment, syntax.TokenKeyword, syntax.TokenString,
+		syntax.TokenNumber, syntax.TokenType, syntax.TokenFunction,
+		syntax.TokenDiffAdd, syntax.TokenDiffDelete, syntax.TokenHeading,
+	} {
+		ls, ds := light.SyntaxStyle(tok), dark.SyntaxStyle(tok)
+		if ls.Color == nil || ds.Color == nil {
+			t.Fatalf("missing color for %v: light=%+v dark=%+v", tok, ls, ds)
+		}
+		if ls.Color == ds.Color {
+			t.Errorf("light and dark colors for %v should differ: %v", tok, ls.Color)
+		}
+	}
+	if !light.SyntaxStyle(syntax.TokenStrong).Bold || !light.SyntaxStyle(syntax.TokenEmphasis).Italic {
+		t.Fatal("expected Bold on TokenStrong and Italic on TokenEmphasis")
+	}
+	if !light.SyntaxStyle(syntax.TokenLink).Underline {
+		t.Fatal("expected Underline on TokenLink")
+	}
+}
+
+func TestCodeBlockSyncAsyncEnvAndCopy(t *testing.T) {
+	t.Parallel()
+	code := "SELECT id, name FROM users WHERE active = TRUE;\n"
+
+	// 1. Sync fast path via Env Registry renders highlighted on frame 1 and preserves copy.
+	block := ggcode.CodeBlock(code).Language("sql")
+	p := ggui.NewProbe(
+		ggcode.WithRegistry(treesitter.Registry(), widget.Column(block)),
+		ggui.Sz(420, 180),
+	)
+	defer p.Close()
+	if _, ok := p.Semantics().Find(ggui.RoleText, code); !ok {
+		t.Fatalf("CodeBlock text missing:\n%s", p.Semantics())
+	}
+	p.Tap("Copy code")
+	if got := p.Clipboard().Read(); got != code {
+		t.Fatalf("copied %q, want %q", got, code)
+	}
+
+	// 2. Async path (SyncBytes < 0) parses on worker and updates via Port.Post.
+	goCode := "package main\nfunc main() { println(\"ok\") }\n"
+	var palCalls atomic.Int32
+	pal := syntax.PaletteFunc(func(tok syntax.Token) syntax.Style {
+		palCalls.Add(1)
+		if tok == syntax.TokenKeyword {
+			return syntax.Style{Color: color.RGBA{R: 0xdd, G: 0x22, B: 0x88, A: 0xff}, Bold: true}
+		}
+		return syntax.Style{}
+	})
+	ablock := ggcode.CodeBlock(goCode).
+		Language("go").
+		Registry(treesitter.Registry()).
+		Palette(pal).
+		LiveOptions(ggcode.LiveOptions{SyncBytes: -1})
+	p2 := ggui.NewProbe(widget.Column(ablock), ggui.Sz(420, 180))
+	defer p2.Close()
+	p2.Frame()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p2.Frame()
+		if palCalls.Load() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if palCalls.Load() == 0 {
+		t.Fatal("async CodeBlock did not complete and invoke Palette before deadline")
+	}
+	if _, ok := p2.Semantics().Find(ggui.RoleText, goCode); !ok {
+		t.Fatalf("async CodeBlock text missing:\n%s", p2.Semantics())
+	}
+}
+
+func TestCodeBlockUnmountsAndClosesSession(t *testing.T) {
+	t.Parallel()
+	var opened, closed atomic.Int32
+	lang := &countingLang{opened: &opened, closed: &closed}
+
+	show := ggui.State(true)
+	root := ggui.Component(func(b ggui.Build) ggui.Widget {
+		return ggui.If(show, func() ggui.Widget {
+			return ggcode.CodeBlock("func f() {}").Language("go").Highlight(lang)
+		})
+	})
+	p := ggui.NewProbe(root, ggui.Sz(320, 160))
+	defer p.Close()
+	p.Frame()
+
+	if opened.Load() != 1 {
+		t.Fatalf("opened = %d, want 1", opened.Load())
+	}
+	if closed.Load() != 0 {
+		t.Fatalf("closed = %d while mounted, want 0", closed.Load())
+	}
+
+	// Unmount the CodeBlock: Build.OnCleanup must close the syntax.Session.
+	p.Set(show, false)
+	p.Frame()
+	if closed.Load() != 1 {
+		t.Fatalf("closed = %d after unmount, want 1", closed.Load())
+	}
+}
+
+func TestLiveCoalescingCancelAndSerialization(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	var active atomic.Int32
+	var overlaps atomic.Int32
+	var closed atomic.Int32
+
+	lang := &barrierLang{
+		started:  started,
+		release:  release,
+		active:   &active,
+		overlaps: &overlaps,
+		closed:   &closed,
+	}
+
+	var live *ggcode.Live
+	root := ggui.Component(func(b ggui.Build) ggui.Widget {
+		live = ggcode.NewLive(b.Port(), ggcode.LiveOptions{SyncBytes: -1})
+		b.OnCleanup(live.Close)
+		return widget.Text("host")
+	})
+	p := ggui.NewProbe(root, ggui.Sz(200, 100))
+	defer p.Close()
+	p.Frame()
+
+	live.SetLanguage(lang)
+	live.SetText(syntax.String("first"))
+	if got := <-started; got != "first" {
+		t.Fatalf("started = %q, want first", got)
+	}
+
+	// While "first" is blocked in Update, submit "second" then "third" (coalesced).
+	live.SetText(syntax.String("second"))
+	live.SetText(syntax.String("third"))
+	close(release)
+
+	// Wait for "third" to finish and publish on UI thread.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p.Frame()
+		if hl := live.Current(); hl != nil && hl.Len() == len("third") && !live.Busy() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hl := live.Current(); hl == nil || hl.Len() != len("third") {
+		t.Fatalf("expected final snapshot for 'third', got %+v", hl)
+	}
+
+	// Incremental Edit shifts immediately and then reparses cleanly.
+	ed := syntax.EditOf(syntax.String("third"), 0, 0, "// ")
+	live.Edit(syntax.String("// third"), ed)
+	if shifted := live.Current(); shifted == nil || shifted.Len() != len("// third") {
+		t.Fatalf("Edit did not immediately shift snapshot length: %v", shifted)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p.Frame()
+		if !live.Busy() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	live.Close()
+	if overlaps.Load() != 0 {
+		t.Fatalf("detected %d concurrent Update/Close overlaps", overlaps.Load())
+	}
+	if closed.Load() != 1 {
+		t.Fatalf("session closed %d times, want 1", closed.Load())
+	}
+}
+
+func TestLiveDoesNotRetryErrorInfinitely(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	failLang := syntax.LanguageFunc(syntax.LanguageInfo{ID: "fail", Name: "Fail"},
+		func(_ context.Context, _ string) ([]syntax.Span, error) {
+			calls.Add(1)
+			return nil, errors.New("boom")
+		})
+	live := ggcode.NewLive(ggui.Port{}, ggcode.LiveOptions{})
+	defer live.Close()
+
+	live.SetLanguage(failLang)
+	for range 5 {
+		live.SetText(syntax.String("same source"))
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 parse attempt for unchanged failing text, got %d", calls.Load())
+	}
+}
+
+func TestMarkdownOnCodeIntegration(t *testing.T) {
+	t.Parallel()
+	md := "# Title\n\n```go\nfunc hello() {}\n```\n"
+	view := ggcode.WithRegistry(
+		treesitter.Registry(),
+		ui.Markdown(md).OnCode(ggcode.MarkdownCode),
+	)
+	p := ggui.NewProbe(widget.Column(view), ggui.Sz(480, 320))
+	defer p.Close()
+	p.Frame()
+
+	if _, ok := p.Semantics().Find(ggui.RoleText, "func hello() {}"); !ok {
+		if !strings.Contains(p.Semantics().String(), "func hello()") {
+			t.Fatalf("markdown fenced code block missing:\n%s", p.Semantics())
+		}
+	}
+}
+
+func TestPackageDependencyBoundaries(t *testing.T) {
+	if testing.Short() {
+		t.Skip("lists package dependencies")
+	}
+	t.Parallel()
+	check := func(pkg, forbidden string) {
+		t.Helper()
+		out, err := exec.Command("go", "list", "-deps", pkg).Output()
+		if err != nil {
+			t.Fatalf("go list -deps %s: %v", pkg, err)
+		}
+		for dep := range strings.FieldsSeq(string(out)) {
+			if dep == forbidden || strings.HasPrefix(dep, forbidden+"/") {
+				t.Errorf("package %s must not depend on %s", pkg, dep)
+			}
+		}
+	}
+	check(".", "github.com/ggstaxx/ggcode/treesitter")
+	check("./syntax", "github.com/ironpark/ggui")
+	check("./treesitter", "github.com/ironpark/ggui")
+}
+
+type countingLang struct {
+	opened, closed *atomic.Int32
+}
+
+func (l *countingLang) Info() syntax.LanguageInfo { return syntax.LanguageInfo{ID: "go", Name: "Go"} }
+func (l *countingLang) Open() syntax.Session {
+	l.opened.Add(1)
+	return &countingSess{closed: l.closed}
+}
+
+type countingSess struct {
+	closed *atomic.Int32
+}
+
+func (s *countingSess) Update(_ context.Context, text syntax.Text, _ []syntax.InputEdit) (syntax.Highlights, error) {
+	return syntax.SpansOf(text.Len(), []syntax.Span{{Start: 0, End: min(4, text.Len()), Token: syntax.TokenKeyword}}), nil
+}
+
+func (s *countingSess) Close() error {
+	s.closed.Add(1)
+	return nil
+}
+
+type barrierLang struct {
+	started  chan string
+	release  chan struct{}
+	active   *atomic.Int32
+	overlaps *atomic.Int32
+	closed   *atomic.Int32
+}
+
+func (l *barrierLang) Info() syntax.LanguageInfo { return syntax.LanguageInfo{ID: "test", Name: "Test"} }
+func (l *barrierLang) Open() syntax.Session      { return &barrierSess{l: l} }
+
+type barrierSess struct{ l *barrierLang }
+
+func (s *barrierSess) Update(ctx context.Context, text syntax.Text, _ []syntax.InputEdit) (syntax.Highlights, error) {
+	if s.l.active.Add(1) != 1 {
+		s.l.overlaps.Add(1)
+	}
+	defer s.l.active.Add(-1)
+
+	src := syntax.TextString(text)
+	select {
+	case s.l.started <- src:
+	default:
+	}
+	select {
+	case <-s.l.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return syntax.SpansOf(len(src), []syntax.Span{{Start: 0, End: min(3, len(src)), Token: syntax.TokenKeyword}}), nil
+}
+
+func (s *barrierSess) Close() error {
+	if s.l.active.Add(1) != 1 {
+		s.l.overlaps.Add(1)
+	}
+	defer s.l.active.Add(-1)
+	s.l.closed.Add(1)
+	return nil
+}
