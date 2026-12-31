@@ -2,6 +2,7 @@ package ctogo
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -250,8 +251,8 @@ func (g *gen) simple(n *node) string {
 	}
 	parts = append(parts, n)
 	var left, right []string
-	for i := len(parts) - 1; i >= 0; i-- {
-		if p := parts[i]; len(parts) > 1 {
+	for _, p := range slices.Backward(parts) {
+		if len(parts) > 1 {
 			if p.Kind != "UnaryOperator" || p.Opcode != "++" {
 				fail("comma expression")
 			}
@@ -467,8 +468,8 @@ func (g *gen) switchStmt(n *node) {
 
 // trimBreak removes the break at the end of a case.
 func trimBreak(stmts []*node) []*node {
-	for i := len(stmts) - 1; i >= 0; i-- {
-		switch n := stmts[i]; n.Kind {
+	for i, n := range slices.Backward(stmts) {
+		switch n.Kind {
 		case "NullStmt":
 			continue
 		case "BreakStmt":
@@ -489,12 +490,7 @@ func leaves(n *node) bool {
 }
 
 func leavesList(stmts []*node) bool {
-	for _, n := range stmts {
-		if leaves(n) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(stmts, leaves)
 }
 
 // ends is leaves as Go defines it for the end of a function.
@@ -507,10 +503,10 @@ func flows(n *node, end func(*node) bool) bool {
 	case "CallExpr":
 		return callee(n) == "abort"
 	case "CompoundStmt":
-		for i := len(n.Inner) - 1; i >= 0; i-- {
-			if n.Inner[i].Kind != "NullStmt" {
+		for i, v := range slices.Backward(n.Inner) {
+			if v.Kind != "NullStmt" {
 				// list drops what follows a statement that leaves.
-				return end(n.Inner[i]) || leavesList(n.Inner[:i]) && n.Inner[i].Kind != "LabelStmt"
+				return end(v) || leavesList(n.Inner[:i]) && v.Kind != "LabelStmt"
 			}
 		}
 	case "IfStmt":
@@ -527,10 +523,8 @@ func flows(n *node, end func(*node) bool) bool {
 		other := false
 		for i, c := range list {
 			other = other || c.other
-			for _, s := range c.body {
-				if breaks(s) {
-					return false
-				}
+			if slices.ContainsFunc(c.body, breaks) {
+				return false
 			}
 			if !leavesList(c.body) && i == len(list)-1 {
 				return false
@@ -549,10 +543,5 @@ func breaks(n *node) bool {
 	case "ForStmt", "WhileStmt", "DoStmt", "SwitchStmt":
 		return false
 	}
-	for _, c := range n.Inner {
-		if breaks(c) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(n.Inner, breaks)
 }

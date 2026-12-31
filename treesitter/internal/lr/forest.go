@@ -1,5 +1,7 @@
 package lr
 
+import "slices"
+
 // Error costs, in the units of the reference implementation.
 const (
 	costRecovery    = 500
@@ -258,9 +260,9 @@ func (f *forest) lastExternal(id uint32) uint32 {
 	}
 	for f.nodes[id].count > 0 {
 		kids := f.children(id)
-		for i := len(kids) - 1; i >= 0; i-- {
-			if f.nodes[kids[i]].flags&fromScanner != 0 {
-				id = kids[i]
+		for _, kid := range slices.Backward(kids) {
+			if f.nodes[kid].flags&fromScanner != 0 {
+				id = kid
 				break
 			}
 		}

@@ -568,8 +568,7 @@ func (p *Parser) accept(v int, look uint32) {
 	s.push(v, look, 1)
 	pop := s.walk(v, popAll, 0)
 	for _, slice := range pop {
-		for j := len(slice.trees) - 1; j >= 0; j-- {
-			t := slice.trees[j]
+		for j, t := range slices.Backward(slice.trees) {
 			if f.isExtra(t) {
 				continue
 			}

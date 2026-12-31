@@ -223,7 +223,7 @@ func (g *gen) parseType(s string) *ctype {
 		i := strings.IndexByte(s, '(')
 		t := &ctype{kind: function, result: g.parseType(s[:i])}
 		if args := s[i+1 : len(s)-1]; args != "void" && args != "" {
-			for _, a := range strings.Split(args, ",") {
+			for a := range strings.SplitSeq(args, ",") {
 				if strings.TrimSpace(a) != "..." {
 					t.params = append(t.params, g.parseType(a))
 				}

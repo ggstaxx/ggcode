@@ -2,11 +2,11 @@ package treesitter
 
 import (
 	"bytes"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ironpark/ggrep/regexp"
 )
 
 type compiledQuery struct {

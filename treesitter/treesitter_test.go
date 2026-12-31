@@ -204,11 +204,9 @@ func TestStepBudgetTimeoutCancelAndCloseRace(t *testing.T) {
 	engClose := treesitter.NewEngine(treesitter.WithWorkers(1), treesitter.WithTimeout(5*time.Second))
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = engClose.Highlight("sql", massive)
-		}()
+		})
 	}
 	time.Sleep(5 * time.Millisecond)
 	_ = engClose.Close()

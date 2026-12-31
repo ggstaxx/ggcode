@@ -1,6 +1,6 @@
 // Package treesitter supplies ggcode's embedded 18-language tree-sitter syntax
 // highlighting engine: Go parsers generated from the official tree-sitter
-// grammars, without cgo or other dependencies.
+// grammars, without cgo. Its only dependency is the regexp package of ggrep.
 //
 // A syntax.Session of this package keeps the syntax tree once its text has
 // changed, so that after an edit it only parses and matches what is different.
@@ -57,8 +57,8 @@ type LanguageConfig struct {
 	ID           LanguageID
 	Key          string // directory under queries/ and canonical alias
 	Info         syntax.LanguageInfo
-	Comment      string   // line comment prefix, e.g. "// ", "# "
-	TabSize      int      // preferred tab width; 0 leaves the editor default
+	Comment      string // line comment prefix, e.g. "// ", "# "
+	TabSize      int    // preferred tab width; 0 leaves the editor default
 	Aliases      []string
 	Extensions   []string // lowercase with leading dot
 	Filenames    []string // lowercase exact basenames

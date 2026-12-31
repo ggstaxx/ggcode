@@ -12,10 +12,11 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ironpark/ggrep/regexp"
 )
 
 type gen struct {

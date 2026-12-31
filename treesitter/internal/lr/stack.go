@@ -360,8 +360,8 @@ func (s *stack) walk(v int, mode popMode, goal int) []stackSlice {
 }
 
 func (s *stack) addSlice(v int, node uint32, trees []uint32) {
-	for i := len(s.slices) - 1; i >= 0; i-- {
-		if version := s.slices[i].version; s.heads[version].node == node {
+	for i, v := range slices.Backward(s.slices) {
+		if version := v.version; s.heads[version].node == node {
 			s.slices = slices.Insert(s.slices, i+1, stackSlice{trees, version})
 			return
 		}

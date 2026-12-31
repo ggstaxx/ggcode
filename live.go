@@ -44,17 +44,17 @@ type Live struct {
 	busySig *ggui.StateValue[bool]
 	busy    atomic.Bool
 
-	mu           sync.Mutex
-	closed       bool
-	gen          uint64
-	lang         syntax.Language
-	sess         syntax.Session
-	current      syntax.Highlights
-	inFlight     bool
-	cancel       context.CancelFunc
-	postQueued   bool
-	busyQueued   bool
-	postedBusy   bool
+	mu         sync.Mutex
+	closed     bool
+	gen        uint64
+	lang       syntax.Language
+	sess       syntax.Session
+	current    syntax.Highlights
+	inFlight   bool
+	cancel     context.CancelFunc
+	postQueued bool
+	busyQueued bool
+	postedBusy bool
 
 	// Last text attempted or completed for deduplication (prevents infinite
 	// retries when a parse fails or the same text is re-submitted every frame).

@@ -597,17 +597,18 @@ func (b *tableBuilder) productionInfo(p *production) int32 {
 }
 
 func (b *tableBuilder) internInfo(info productionInfo) int32 {
-	key := fmt.Sprintf("%d%+q", len(info.aliases), slices.Sorted(maps.Keys(info.fields)))
+	var key strings.Builder
+	fmt.Fprintf(&key, "%d%+q", len(info.aliases), slices.Sorted(maps.Keys(info.fields)))
 	for _, a := range info.aliases {
-		key += fmt.Sprintf("%t%t%q", a.ok, a.named, a.value)
+		fmt.Fprintf(&key, "%t%t%q", a.ok, a.named, a.value)
 	}
 	for _, name := range slices.Sorted(maps.Keys(info.fields)) {
-		key += fmt.Sprint(info.fields[name])
+		fmt.Fprint(&key, info.fields[name])
 	}
-	id, ok := b.infoIDs[key]
+	id, ok := b.infoIDs[key.String()]
 	if !ok {
 		id = int32(len(b.table.infos))
-		b.infoIDs[key] = id
+		b.infoIDs[key.String()] = id
 		b.table.infos = append(b.table.infos, info)
 	}
 	return id

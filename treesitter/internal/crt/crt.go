@@ -134,8 +134,8 @@ func Memcmp[A, B any, N integer](a []A, b []B, n N) int32 {
 func Strlen(s []byte) uint64 { return uint64(len(cstring(s))) }
 
 func cstring(s []byte) []byte {
-	if i := bytes.IndexByte(s, 0); i >= 0 {
-		return s[:i]
+	if before, _, ok := bytes.Cut(s, []byte{0}); ok {
+		return before
 	}
 	return s
 }
