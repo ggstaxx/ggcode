@@ -56,12 +56,12 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 	var spans []syntax.Span
 	var injs []injectionRange
 	if first {
-		spans, injs, err = w.highlightInto(b, d.lang, src, 0, len(src), depth < maxInjectionDepth)
+		spans, injs, err = w.highlightInto(e.set, b, d.lang, src, 0, len(src), depth < maxInjectionDepth)
 	} else {
 		if d.parsed == nil {
 			d.parsed = new(parsed)
 		}
-		spans, injs, err = w.highlightAgain(b, d, src, depth < maxInjectionDepth)
+		spans, injs, err = w.highlightAgain(e.set, b, d, src, depth < maxInjectionDepth)
 	}
 	if err != nil {
 		e.releaseWorker(w)
@@ -302,7 +302,7 @@ func (o *overlay) flush(outer []syntax.Span) []syntax.Span {
 }
 
 // highlightAgain is highlight for a document that has been parsed before.
-func (w *worker) highlightAgain(b *budget, d *document, src string, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+func (w *worker) highlightAgain(set *langSet, b *budget, d *document, src string, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
 	if err := b.check(0); err != nil {
 		return nil, nil, err
 	}
@@ -314,7 +314,7 @@ func (w *worker) highlightAgain(b *budget, d *document, src string, wantInjectio
 		if r := recover(); r != nil {
 			*w = worker{}
 			parsing = false
-			spans, injs, err = nil, nil, trapError(d.lang, r)
+			spans, injs, err = nil, nil, trapError(set, d.lang, r)
 		}
 		if err != nil && !parsing {
 			// The tree and the matches do not belong together any more.
@@ -322,8 +322,8 @@ func (w *worker) highlightAgain(b *budget, d *document, src string, wantInjectio
 		}
 	}()
 
-	g := d.lang.grammar()
-	highlights, injections, err := g.queries(d.lang)
+	g := set.grammar(d.lang)
+	highlights, injections, err := g.loadQueries(set.config(d.lang))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -367,7 +367,7 @@ func (w *worker) highlightAgain(b *budget, d *document, src string, wantInjectio
 				injs = append(injs, i)
 			}
 		}, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
-			injs = injections.appendInjections(injs, pattern, root, caps, nodes, tree, src)
+			injs = injections.appendInjections(set, injs, pattern, root, caps, nodes, tree, src)
 		})
 		if err != nil {
 			return nil, nil, err

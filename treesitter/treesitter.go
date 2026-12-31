@@ -21,12 +21,14 @@ package treesitter
 
 import (
 	"embed"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ggstaxx/ggcode/treesitter/internal/pack"
 )
 
 //go:generate sh internal/gen/build.sh
@@ -77,22 +79,199 @@ type LanguageConfig struct {
 	queries string // directory under queries/ if it is not Key
 }
 
+// Pack is an opt-in bundle of grammars and queries (such as
+// treesitter/helix.Pack()) that can be passed to WithPack.
+type Pack interface {
+	Name() string
+}
+
+type langEntry struct {
+	cfg     LanguageConfig
+	grammar *grammar
+}
+
+type langSet struct {
+	entries []langEntry
+	byAlias map[string]LanguageID
+	byExt   map[string]LanguageID
+	byFile  map[string]LanguageID
+	byBang  map[string]LanguageID
+	globs   []pathGlob
+	names   []string
+}
+
+func (s *langSet) config(id LanguageID) *LanguageConfig { return &s.entries[id].cfg }
+func (s *langSet) grammar(id LanguageID) *grammar       { return s.entries[id].grammar }
+
+func newLangSet(packs []*pack.Pack) *langSet {
+	total := int(langCount)
+	for _, p := range packs {
+		total += len(p.Entries)
+	}
+	s := &langSet{
+		entries: make([]langEntry, 0, total),
+		byAlias: make(map[string]LanguageID, max(64, total*2)),
+		byExt:   make(map[string]LanguageID, max(64, total*2)),
+		byFile:  make(map[string]LanguageID, max(32, total)),
+		byBang:  make(map[string]LanguageID, 64),
+	}
+	for id := range langCount {
+		s.entries = append(s.entries, langEntry{
+			cfg:     catalog[id],
+			grammar: grammars[id],
+		})
+	}
+	for _, p := range packs {
+		for _, e := range p.Entries {
+			id := LanguageID(len(s.entries))
+			s.entries = append(s.entries, langEntry{
+				cfg: LanguageConfig{
+					ID:           id,
+					Key:          e.Key,
+					Info:         e.Info,
+					Comment:      e.Comment,
+					TabSize:      e.TabSize,
+					Aliases:      e.Aliases,
+					Extensions:   e.Extensions,
+					Filenames:    e.Filenames,
+					Globs:        e.Globs,
+					Shebangs:     e.Shebangs,
+					InternalOnly: e.InternalOnly,
+					queries:      e.Queries,
+				},
+				grammar: &grammar{
+					load:    e.Load,
+					queryFS: p.Queries,
+					queries: e.Queries,
+				},
+			})
+		}
+	}
+
+	// The first languages keep what later ones also claim. Among the others
+	// the last one wins, as in Helix, except that a language's own name is
+	// always its own.
+	add := func(m map[string]LanguageID, keys []string, id LanguageID) {
+		for _, k := range keys {
+			if old, ok := m[k]; !ok || old >= langCount {
+				m[k] = id
+			}
+		}
+	}
+	for i := range s.entries {
+		id := LanguageID(i)
+		cfg := &s.entries[i].cfg
+		if !cfg.InternalOnly {
+			s.names = append(s.names, cfg.Key)
+		}
+		add(s.byAlias, cfg.Aliases, id)
+		add(s.byExt, cfg.Extensions, id)
+		add(s.byFile, cfg.Filenames, id)
+		add(s.byBang, cfg.Shebangs, id)
+		for _, g := range cfg.Globs {
+			s.globs = append(s.globs, pathGlob{g, id})
+		}
+	}
+	for i := range s.entries {
+		id := LanguageID(i)
+		add(s.byAlias, []string{s.entries[i].cfg.Key}, id)
+	}
+	// Of several patterns that match, the longest counts.
+	slices.SortStableFunc(s.globs, func(a, b pathGlob) int { return len(b.pattern) - len(a.pattern) })
+	slices.Sort(s.names)
+	return s
+}
+
+func (s *langSet) lookup(spec syntax.DocumentSpec) (LanguageConfig, bool) {
+	if lang := strings.ToLower(strings.TrimSpace(spec.Language)); lang != "" {
+		if id, ok := s.byAlias[lang]; ok {
+			return s.entries[id].cfg, true
+		}
+	}
+	if p := strings.TrimSpace(spec.Path); p != "" {
+		p = strings.ReplaceAll(p, `\`, "/")
+		p = strings.ToLower(p)
+		base := path.Base(p)
+		if id, ok := s.byFile[base]; ok {
+			return s.entries[id].cfg, true
+		}
+		for _, g := range s.globs {
+			if matchGlob(g.pattern, p) {
+				return s.entries[g.id].cfg, true
+			}
+		}
+		// The longest extension counts: .html.ep before .ep.
+		for ext := base; ; {
+			i := strings.IndexByte(ext, '.')
+			if i < 0 {
+				break
+			}
+			if id, ok := s.byExt[ext[i:]]; ok {
+				return s.entries[id].cfg, true
+			}
+			ext = ext[i+1:]
+		}
+	}
+	if interp := parseShebang(spec.FirstLine); interp != "" {
+		if id, ok := s.byBang[interp]; ok {
+			return s.entries[id].cfg, true
+		}
+		if i := strings.IndexAny(interp, ".0123456789"); i > 0 { // a version
+			if id, ok := s.byBang[interp[:i]]; ok {
+				return s.entries[id].cfg, true
+			}
+		}
+	}
+	return LanguageConfig{}, false
+}
+
+var (
+	coreLangSet = sync.OnceValue(func() *langSet { return newLangSet(nil) })
+	packSets    sync.Map // *pack.Pack -> *langSet
+)
+
+func resolveLangSet(packs []*pack.Pack) *langSet {
+	switch len(packs) {
+	case 0:
+		return defaultLangSet()
+	case 1:
+		if v, ok := packSets.Load(packs[0]); ok {
+			return v.(*langSet)
+		}
+		v, _ := packSets.LoadOrStore(packs[0], newLangSet(packs))
+		return v.(*langSet)
+	default:
+		return newLangSet(packs)
+	}
+}
+
+// temporary bridge until helix moves into treesitter/helix in the next commit.
+var defaultLangSet = sync.OnceValue(func() *langSet {
+	entries := make([]pack.Entry, len(helixCatalog))
+	for i, c := range helixCatalog {
+		entries[i] = pack.Entry{
+			Key:          c.Key,
+			Info:         c.Info,
+			Comment:      c.Comment,
+			TabSize:      c.TabSize,
+			Aliases:      c.Aliases,
+			Extensions:   c.Extensions,
+			Filenames:    c.Filenames,
+			Globs:        c.Globs,
+			Shebangs:     c.Shebangs,
+			InternalOnly: c.InternalOnly,
+			Queries:      c.queries,
+			Load:         helixGrammars[i].load,
+		}
+	}
+	return newLangSet([]*pack.Pack{{Name: "helix", Queries: queryFS, Entries: entries}})
+})
+
 // languageCount is the number of languages, whose IDs start with 0.
 const languageCount = langCount + LanguageID(len(helixCatalog))
 
-func (id LanguageID) config() *LanguageConfig {
-	if id < langCount {
-		return &catalog[id]
-	}
-	return &helixCatalog[id-langCount]
-}
-
-func (id LanguageID) grammar() *grammar {
-	if id < langCount {
-		return grammars[id]
-	}
-	return helixGrammars[id-langCount]
-}
+func (id LanguageID) config() *LanguageConfig { return defaultLangSet().config(id) }
+func (id LanguageID) grammar() *grammar       { return defaultLangSet().grammar(id) }
 
 var catalog = [langCount]LanguageConfig{
 	LangGo: {
@@ -257,110 +436,22 @@ var catalog = [langCount]LanguageConfig{
 	},
 }
 
-type lookupTables struct {
-	byAlias map[string]LanguageID
-	byExt   map[string]LanguageID
-	byFile  map[string]LanguageID
-	byBang  map[string]LanguageID
-	globs   []pathGlob
-	names   []string
-}
-
 type pathGlob struct {
 	pattern string
 	id      LanguageID
 }
 
-var tables = sync.OnceValue(func() *lookupTables {
-	t := &lookupTables{
-		byAlias: make(map[string]LanguageID, 512),
-		byExt:   make(map[string]LanguageID, 1024),
-		byFile:  make(map[string]LanguageID, 512),
-		byBang:  make(map[string]LanguageID, 128),
-	}
-	// The first languages keep what later ones also claim. Among the others
-	// the last one wins, as in Helix, except that a language's own name is
-	// always its own.
-	add := func(m map[string]LanguageID, keys []string, id LanguageID) {
-		for _, k := range keys {
-			if old, ok := m[k]; !ok || old >= langCount {
-				m[k] = id
-			}
-		}
-	}
-	for id := range languageCount {
-		cfg := id.config()
-		if !cfg.InternalOnly {
-			t.names = append(t.names, cfg.Key)
-		}
-		add(t.byAlias, cfg.Aliases, id)
-		add(t.byExt, cfg.Extensions, id)
-		add(t.byFile, cfg.Filenames, id)
-		add(t.byBang, cfg.Shebangs, id)
-		for _, g := range cfg.Globs {
-			t.globs = append(t.globs, pathGlob{g, id})
-		}
-	}
-	for id := range languageCount {
-		add(t.byAlias, []string{id.config().Key}, id)
-	}
-	// Of several patterns that match, the longest counts.
-	slices.SortStableFunc(t.globs, func(a, b pathGlob) int { return len(b.pattern) - len(a.pattern) })
-	slices.Sort(t.names)
-	return t
-})
-
 // Languages returns the sorted canonical keys of all user-selectable built-in
 // languages.
 func Languages() []string {
-	return slices.Clone(tables().names)
+	return slices.Clone(defaultLangSet().names)
 }
 
 // Lookup maps spec (explicit Language, Path filename/extension, or FirstLine
 // shebang) to one of the built-in language configurations. The slices in the
 // returned LanguageConfig are shared and must be treated as read-only.
 func Lookup(spec syntax.DocumentSpec) (LanguageConfig, bool) {
-	t := tables()
-	if lang := strings.ToLower(strings.TrimSpace(spec.Language)); lang != "" {
-		if id, ok := t.byAlias[lang]; ok {
-			return *id.config(), true
-		}
-	}
-	if p := strings.TrimSpace(spec.Path); p != "" {
-		p = strings.ReplaceAll(p, `\`, "/")
-		p = strings.ToLower(p)
-		base := path.Base(p)
-		if id, ok := t.byFile[base]; ok {
-			return *id.config(), true
-		}
-		for _, g := range t.globs {
-			if matchGlob(g.pattern, p) {
-				return *g.id.config(), true
-			}
-		}
-		// The longest extension counts: .html.ep before .ep.
-		for ext := base; ; {
-			i := strings.IndexByte(ext, '.')
-			if i < 0 {
-				break
-			}
-			if id, ok := t.byExt[ext[i:]]; ok {
-				return *id.config(), true
-			}
-			ext = ext[i+1:]
-		}
-	}
-	if interp := parseShebang(spec.FirstLine); interp != "" {
-		if id, ok := t.byBang[interp]; ok {
-			return *id.config(), true
-		}
-		if i := strings.IndexAny(interp, ".0123456789"); i > 0 { // a version
-			if id, ok := t.byBang[interp[:i]]; ok {
-				return *id.config(), true
-			}
-		}
-	}
-	return LanguageConfig{}, false
+	return defaultLangSet().lookup(spec)
 }
 
 // matchGlob reports whether the last elements of a path match a pattern. The
@@ -429,12 +520,15 @@ func (c *LanguageConfig) readQueryFile(name string) (string, bool) {
 	if dir == "" {
 		dir = c.Key
 	}
-	return readQuery(dir, name, nil)
+	return readQuery(queryFS, dir, name, nil)
 }
 
-func readQuery(dir, name string, outer []string) (string, bool) {
-	raw, err := queryFS.ReadFile(path.Join("queries", dir, name))
-	if err != nil || slices.Contains(outer, dir) {
+func readQuery(fsys fs.FS, dir, name string, outer []string) (string, bool) {
+	if fsys == nil || slices.Contains(outer, dir) {
+		return "", false
+	}
+	raw, err := fs.ReadFile(fsys, path.Join("queries", dir, name))
+	if err != nil {
 		return "", false
 	}
 	src := string(raw)
@@ -450,7 +544,7 @@ func readQuery(dir, name string, outer []string) (string, bool) {
 			continue
 		}
 		for lang := range strings.SplitSeq(list, ",") {
-			q, _ := readQuery(path.Join(path.Dir(dir), strings.TrimSpace(lang)), name, append(outer, dir))
+			q, _ := readQuery(fsys, path.Join(path.Dir(dir), strings.TrimSpace(lang)), name, append(outer, dir))
 			b.WriteString(q)
 			b.WriteByte('\n')
 		}

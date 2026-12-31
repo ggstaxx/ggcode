@@ -3,6 +3,7 @@ package treesitter
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -54,7 +55,9 @@ var grammars = [langCount]*grammar{
 
 // grammar is a grammar with its queries, shared by all workers.
 type grammar struct {
-	load func() *lr.Language
+	load    func() *lr.Language
+	queryFS fs.FS
+	queries string // directory under "queries/" if not Key
 
 	once       sync.Once
 	highlights *grammarQuery
@@ -67,23 +70,29 @@ type grammarQuery struct {
 	compiledQuery
 }
 
-func (l *grammar) queries(id LanguageID) (highlights, injections *grammarQuery, err error) {
+func (l *grammar) loadQueries(cfg *LanguageConfig) (highlights, injections *grammarQuery, err error) {
 	l.once.Do(func() {
-		cfg := id.config()
-		key := cfg.Key
-		src, ok := cfg.readQueryFile("highlights.scm")
+		fsys := l.queryFS
+		if fsys == nil {
+			fsys = queryFS
+		}
+		dir := l.queries
+		if dir == "" {
+			dir = cfg.Key
+		}
+		src, ok := readQuery(fsys, dir, "highlights.scm", nil)
 		if !ok {
-			l.err = fmt.Errorf("treesitter: missing highlights.scm for %s", key)
+			l.err = fmt.Errorf("treesitter: missing highlights.scm for %s", cfg.Key)
 			return
 		}
 		if l.highlights, l.err = compileQuery(l.load(), src); l.err != nil {
-			l.err = fmt.Errorf("treesitter: compile %s highlights: %w", key, l.err)
+			l.err = fmt.Errorf("treesitter: compile %s highlights: %w", cfg.Key, l.err)
 			return
 		}
-		if src, ok := cfg.readQueryFile("injections.scm"); ok {
+		if src, ok := readQuery(fsys, dir, "injections.scm", nil); ok {
 			// A broken injection query only disables injections.
 			if l.injections, _ = compileQuery(l.load(), src); l.injections != nil {
-				l.injections.helix = strings.HasPrefix(cfg.queries, "helix/")
+				l.injections.helix = strings.HasPrefix(dir, "helix/")
 			}
 		}
 	})
@@ -170,8 +179,8 @@ func (b *budget) check(steps int) error {
 
 // trapError is the error for a panic. Translated C scanners panic where C
 // would read outside an array.
-func trapError(id LanguageID, r any) error {
-	return fmt.Errorf("%w: %s: %v", ErrTrap, id.config().Key, r)
+func trapError(set *langSet, id LanguageID, r any) error {
+	return fmt.Errorf("%w: %s: %v", ErrTrap, set.config(id).Key, r)
 }
 
 func (w *worker) resolve(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
@@ -181,7 +190,7 @@ func (w *worker) resolve(caps []rawCapture, tokens []syntax.Token) []syntax.Span
 }
 
 func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src string, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
-	spans, injs, err := w.highlightInto(newBudget(ctx, cfg), id, src, from, to, wantInjections)
+	spans, injs, err := w.highlightInto(coreLangSet(), newBudget(ctx, cfg), id, src, from, to, wantInjections)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -190,7 +199,7 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 
 // highlightInto highlights src into w.spans; callers must copy the returned
 // slice before releasing w or calling w again.
-func (w *worker) highlightInto(b *budget, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+func (w *worker) highlightInto(set *langSet, b *budget, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
 	if err := b.check(0); err != nil {
 		return nil, nil, err
 	}
@@ -199,12 +208,12 @@ func (w *worker) highlightInto(b *budget, id LanguageID, src string, from, to in
 		w.parser.Check, w.matcher.Check = nil, nil
 		if r := recover(); r != nil {
 			*w = worker{}
-			spans, injs, err = nil, nil, trapError(id, r)
+			spans, injs, err = nil, nil, trapError(set, id, r)
 		}
 	}()
 
-	l := id.grammar()
-	highlights, injections, err := l.queries(id)
+	l := set.grammar(id)
+	highlights, injections, err := l.loadQueries(set.config(id))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -221,7 +230,7 @@ func (w *worker) highlightInto(b *budget, id LanguageID, src string, from, to in
 	spans = w.resolve(w.out, highlights.tokens)
 	if wantInjections && injections != nil {
 		err = w.run(injections, &w.tree, src, from, to, nil, nil, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
-			injs = injections.appendInjections(injs, pattern, root, caps, nodes, &w.tree, src)
+			injs = injections.appendInjections(set, injs, pattern, root, caps, nodes, &w.tree, src)
 		})
 		if err != nil {
 			return nil, nil, err

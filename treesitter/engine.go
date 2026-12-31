@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ggstaxx/ggcode/treesitter/internal/pack"
 )
 
 var (
@@ -38,6 +39,20 @@ type engineConfig struct {
 	workers    int
 	stepBudget uint64
 	timeout    time.Duration
+	packs      []*pack.Pack
+}
+
+// WithPack registers an opt-in grammar pack (such as treesitter/helix.Pack())
+// with the Engine, making its languages available for Lookup, Resolve,
+// Highlight, and cross-language injections.
+func WithPack(p Pack) Option {
+	return func(c *engineConfig) {
+		if prov, ok := p.(pack.Provider); ok {
+			if pk := prov.TreesitterPack(); pk != nil {
+				c.packs = append(c.packs, pk)
+			}
+		}
+	}
 }
 
 // WithWorkers sets the number of concurrent parser workers in the pool.
@@ -75,9 +90,10 @@ var _ syntax.Registry = (*Engine)(nil)
 // safe for concurrent use by multiple goroutines.
 type Engine struct {
 	cfg   engineConfig
+	set   *langSet
 	pool  chan *worker
 	done  chan struct{}
-	langs [languageCount]*tsLanguage
+	langs []*tsLanguage
 
 	mu     sync.Mutex
 	closed bool
@@ -97,13 +113,16 @@ func NewEngine(opts ...Option) *Engine {
 			opt(&cfg)
 		}
 	}
+	set := resolveLangSet(cfg.packs)
 	e := &Engine{
-		cfg:  cfg,
-		pool: make(chan *worker, cfg.workers),
-		done: make(chan struct{}),
+		cfg:   cfg,
+		set:   set,
+		pool:  make(chan *worker, cfg.workers),
+		done:  make(chan struct{}),
+		langs: make([]*tsLanguage, len(set.entries)),
 	}
-	for id := range languageCount {
-		e.langs[id] = &tsLanguage{engine: e, id: id}
+	for id := range set.entries {
+		e.langs[id] = &tsLanguage{engine: e, id: LanguageID(id)}
 	}
 	for range cfg.workers {
 		e.pool <- new(worker)
@@ -130,9 +149,22 @@ func (e *Engine) Close() error {
 	}
 }
 
+// Languages returns the sorted canonical keys of all user-selectable languages
+// registered in this engine.
+func (e *Engine) Languages() []string {
+	return slices.Clone(e.set.names)
+}
+
+// Lookup maps spec to one of the languages registered in this engine. The
+// slices in the returned LanguageConfig are shared and must be treated as
+// read-only.
+func (e *Engine) Lookup(spec syntax.DocumentSpec) (LanguageConfig, bool) {
+	return e.set.lookup(spec)
+}
+
 // Resolve implements syntax.Registry.
 func (e *Engine) Resolve(spec syntax.DocumentSpec) (syntax.Language, bool) {
-	cfg, ok := Lookup(spec)
+	cfg, ok := e.set.lookup(spec)
 	if !ok || cfg.InternalOnly {
 		return nil, false
 	}
@@ -158,7 +190,7 @@ func (e *Engine) HighlightContext(ctx context.Context, language, src string, fro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cfg, ok := Lookup(syntax.DocumentSpec{Language: language})
+	cfg, ok := e.set.lookup(syntax.DocumentSpec{Language: language})
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownLanguage, language)
 	}
@@ -170,7 +202,7 @@ type tsLanguage struct {
 	id     LanguageID
 }
 
-func (l *tsLanguage) Info() syntax.LanguageInfo { return l.id.config().Info }
+func (l *tsLanguage) Info() syntax.LanguageInfo { return l.engine.set.config(l.id).Info }
 
 func (l *tsLanguage) Open() syntax.Session {
 	return &tsSession{engine: l.engine, doc: document{lang: l.id}}
@@ -275,7 +307,7 @@ func (e *Engine) highlightWithBudget(ctx context.Context, b *budget, langID Lang
 	if err != nil {
 		return nil, err
 	}
-	spans, injs, err := w.highlightInto(b, langID, src, from, to, depth < maxInjectionDepth)
+	spans, injs, err := w.highlightInto(e.set, b, langID, src, from, to, depth < maxInjectionDepth)
 	if err != nil {
 		e.releaseWorker(w)
 		return nil, err

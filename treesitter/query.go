@@ -168,7 +168,7 @@ func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) [
 
 // appendInjections appends the ranges that a match of an injection query
 // marks as being in another language. nodes has the nodes of caps.
-func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, root uint32, caps []rawCapture, nodes []lr.Capture, tree *lr.Tree, src string) []injectionRange {
+func (q *compiledQuery) appendInjections(set *langSet, out []injectionRange, pattern int, root uint32, caps []rawCapture, nodes []lr.Capture, tree *lr.Tree, src string) []injectionRange {
 	props := q.patterns[pattern].props
 	spec := syntax.DocumentSpec{Language: props["injection.language"]}
 	for _, c := range caps {
@@ -185,7 +185,7 @@ func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, root
 	if spec == (syntax.DocumentSpec{}) {
 		return out
 	}
-	cfg, known := Lookup(spec)
+	cfg, known := set.lookup(spec)
 	_, combined := props["injection.combined"]
 	_, all := props["injection.include-children"]
 	_, unnamed := props["injection.include-unnamed-children"]
