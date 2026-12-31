@@ -2,17 +2,13 @@ package treesitter
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ggstaxx/ggcode/syntax"
-	"github.com/ggstaxx/ggcode/treesitter/internal/tswasm"
-	tsbase "github.com/ggstaxx/ggcode/treesitter/internal/tswasm/base"
 )
 
 var (
@@ -20,8 +16,8 @@ var (
 	ErrStepLimit = errors.New("treesitter: step limit exceeded")
 	// ErrTimeout reports that a parse or query exceeded the engine's wall-clock timeout.
 	ErrTimeout = errors.New("treesitter: highlight timed out")
-	// ErrTrap reports an unexpected Wasm runtime trap (e.g. out-of-bounds access).
-	ErrTrap = errors.New("treesitter: wasm trap")
+	// ErrTrap reports a failure inside a parser, such as an access out of bounds.
+	ErrTrap = errors.New("treesitter: parser failed")
 	// ErrClosed reports that the engine has been closed.
 	ErrClosed = errors.New("treesitter: engine closed")
 	// ErrUnknownLanguage reports an unrecognized language key or alias.
@@ -31,7 +27,6 @@ var (
 const (
 	defaultStepBudget uint64 = 250_000_000
 	defaultTimeout           = 500 * time.Millisecond
-	defaultMatchLimit uint32 = 1 << 16
 	maxInjectionDepth        = 2
 )
 
@@ -42,10 +37,9 @@ type engineConfig struct {
 	workers    int
 	stepBudget uint64
 	timeout    time.Duration
-	matchLimit uint32
 }
 
-// WithWorkers sets the number of concurrent Wasm parser workers in the pool.
+// WithWorkers sets the number of concurrent parser workers in the pool.
 func WithWorkers(n int) Option {
 	return func(c *engineConfig) {
 		if n > 0 {
@@ -55,35 +49,32 @@ func WithWorkers(n int) Option {
 }
 
 // WithStepBudget sets the deterministic step limit per parse or query call (0
-// disables the step limit). A step is a Wasm instruction block or, in
-// languages with a generated Go parser, a parser action, which does more.
+// disables the step limit). A step is an action of the parser or an attempt to
+// match a node with a query pattern.
 func WithStepBudget(steps uint64) Option {
 	return func(c *engineConfig) { c.stepBudget = steps }
 }
 
-// WithTimeout sets the wall-clock timeout per parse or query call via
-// Module.Interrupt (0 disables the engine timer; context deadlines still apply).
+// WithTimeout sets the wall-clock timeout per highlighted text
+// (0 disables the engine timer; context deadlines still apply).
 func WithTimeout(d time.Duration) Option {
 	return func(c *engineConfig) { c.timeout = d }
 }
 
-// WithMatchLimit sets the tree-sitter query cursor match cap.
-func WithMatchLimit(limit uint32) Option {
-	return func(c *engineConfig) {
-		if limit > 0 {
-			c.matchLimit = limit
-		}
-	}
-}
+// WithMatchLimit has no effect: queries keep no list of unfinished matches
+// that could need a limit.
+//
+// Deprecated: use WithStepBudget to limit the work.
+func WithMatchLimit(uint32) Option { return func(*engineConfig) {} }
 
 var _ syntax.Registry = (*Engine)(nil)
 
 // Engine executes tree-sitter parsing and query highlighting across a pool of
-// isolated wasm2go Module instances. Engine implements syntax.Registry and is
+// workers that reuse their memory. Engine implements syntax.Registry and is
 // safe for concurrent use by multiple goroutines.
 type Engine struct {
 	cfg   engineConfig
-	pool  chan *tsWorker
+	pool  chan *worker
 	done  chan struct{}
 	langs [langCount]*tsLanguage
 
@@ -99,7 +90,6 @@ func NewEngine(opts ...Option) *Engine {
 		workers:    min(max(runtime.NumCPU(), 1), 4),
 		stepBudget: defaultStepBudget,
 		timeout:    defaultTimeout,
-		matchLimit: defaultMatchLimit,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -108,45 +98,35 @@ func NewEngine(opts ...Option) *Engine {
 	}
 	e := &Engine{
 		cfg:  cfg,
-		pool: make(chan *tsWorker, cfg.workers),
+		pool: make(chan *worker, cfg.workers),
 		done: make(chan struct{}),
 	}
 	for i := range langCount {
 		e.langs[i] = &tsLanguage{engine: e, cfg: catalog[i]}
 	}
 	for range cfg.workers {
-		e.pool <- &tsWorker{engine: e}
+		e.pool <- new(worker)
 	}
 	return e
 }
 
-// Close releases all idle worker Wasm linear memory reservations and wakes any
-// goroutines blocked waiting for a worker. In-flight workers release their
-// memory as soon as they finish their current call.
+// Close releases the memory of all idle workers and wakes any goroutines
+// blocked waiting for a worker. In-flight workers finish their current call.
 func (e *Engine) Close() error {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.closed {
-		e.mu.Unlock()
 		return nil
 	}
 	e.closed = true
 	close(e.done)
-	var idle []*tsWorker
 	for {
 		select {
-		case w := <-e.pool:
-			idle = append(idle, w)
+		case <-e.pool:
 		default:
-			goto drained
+			return nil
 		}
 	}
-drained:
-	e.mu.Unlock()
-
-	for _, w := range idle {
-		w.reset()
-	}
-	return nil
 }
 
 // Resolve implements syntax.Registry.
@@ -227,7 +207,7 @@ func (s *tsSession) Close() error {
 	return nil
 }
 
-func (e *Engine) acquireWorker(ctx context.Context) (*tsWorker, error) {
+func (e *Engine) acquireWorker(ctx context.Context) (*worker, error) {
 	select {
 	case <-e.done:
 		return nil, ErrClosed
@@ -245,23 +225,18 @@ func (e *Engine) acquireWorker(ctx context.Context) (*tsWorker, error) {
 		closed := e.closed
 		e.mu.Unlock()
 		if closed {
-			w.reset()
 			return nil, ErrClosed
 		}
 		return w, nil
 	}
 }
 
-func (e *Engine) releaseWorker(w *tsWorker) {
+func (e *Engine) releaseWorker(w *worker) {
 	e.mu.Lock()
-	closed := e.closed
-	if !closed {
+	defer e.mu.Unlock()
+	if !e.closed {
 		e.pool <- w
-		e.mu.Unlock()
-		return
 	}
-	e.mu.Unlock()
-	w.reset()
 }
 
 func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src []byte, from, to, depth int) ([]syntax.Span, error) {
@@ -281,7 +256,7 @@ func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src [
 	if err != nil {
 		return nil, err
 	}
-	spans, injs, err := w.highlightAndCollectInjections(ctx, langID, src, from, to, depth < maxInjectionDepth)
+	spans, injs, err := w.highlight(ctx, &e.cfg, langID, src, from, to, depth < maxInjectionDepth)
 	e.releaseWorker(w)
 	if err != nil {
 		return nil, err
@@ -353,251 +328,4 @@ func overlaySpans(outer, inner []syntax.Span) []syntax.Span {
 	}
 	out = append(out, inner...)
 	return out
-}
-
-type tsWorker struct {
-	engine  *Engine
-	mod     *tsbase.Module
-	langs   [langCount]int32 // const TSLanguage*
-	parsers [langCount]int32 // TSParser*
-	hlQ     [langCount]*compiledQuery
-	injQ    [langCount]*compiledQuery
-	injInit [langCount]bool
-
-	native nativeWorker
-}
-
-func (w *tsWorker) ensureMod() *tsbase.Module {
-	if w.mod == nil {
-		m := tswasm.New()
-		tswasm.Initialize(m)
-		w.mod = m
-	}
-	return w.mod
-}
-
-func (w *tsWorker) reset() {
-	if w.mod != nil {
-		tswasm.ReleaseMemory(w.mod)
-		w.mod = nil
-	}
-	w.langs = [langCount]int32{}
-	w.parsers = [langCount]int32{}
-	w.hlQ = [langCount]*compiledQuery{}
-	w.injQ = [langCount]*compiledQuery{}
-	w.injInit = [langCount]bool{}
-	w.native = nativeWorker{}
-}
-
-func (w *tsWorker) callWithin(ctx context.Context, fn func()) (err error) {
-	if cerr := ctx.Err(); cerr != nil {
-		return cerr
-	}
-	m := w.ensureMod()
-	if limit := w.engine.cfg.stepBudget; limit > 0 {
-		m.SetStepLimit(limit)
-	} else {
-		m.SetStepLimit(0)
-	}
-
-	var timedOut atomic.Bool
-	var canceled atomic.Bool
-	var stopWatch chan struct{}
-	var watchDone chan struct{}
-
-	needWatch := w.engine.cfg.timeout > 0 || ctx.Done() != nil
-	if needWatch {
-		stopWatch = make(chan struct{})
-		watchDone = make(chan struct{})
-		timeout := w.engine.cfg.timeout
-		go func() {
-			defer close(watchDone)
-			var timer *time.Timer
-			var timerCh <-chan time.Time
-			if timeout > 0 {
-				timer = time.NewTimer(timeout)
-				defer timer.Stop()
-				timerCh = timer.C
-			}
-			select {
-			case <-stopWatch:
-				return
-			case <-ctx.Done():
-				canceled.Store(true)
-				m.Interrupt()
-			case <-timerCh:
-				timedOut.Store(true)
-				m.Interrupt()
-			}
-		}()
-	}
-
-	defer func() {
-		// Wait for the watcher goroutine to finish before returning or reusing
-		// w.mod so a late Interrupt() can never spill into a subsequent call.
-		if needWatch {
-			close(stopWatch)
-			<-watchDone
-		}
-		if r := recover(); r != nil {
-			// Any trap or interruption may leave C heap/parser state midway
-			// through an allocation; discard and recreate the instance cleanly.
-			w.reset()
-			if rerr, ok := r.(error); ok {
-				switch {
-				case errors.Is(rerr, tsbase.ErrStepLimit):
-					err = ErrStepLimit
-				case errors.Is(rerr, tsbase.ErrInterrupted):
-					if canceled.Load() && ctx.Err() != nil {
-						err = ctx.Err()
-					} else if timedOut.Load() {
-						err = ErrTimeout
-					} else if cerr := ctx.Err(); cerr != nil {
-						err = cerr
-					} else {
-						err = ErrTimeout
-					}
-				default:
-					err = fmt.Errorf("%w: %v", ErrTrap, rerr)
-				}
-			} else {
-				err = fmt.Errorf("%w: %v", ErrTrap, r)
-			}
-			return
-		}
-		// If an interrupt raced right as fn finished cleanly, reset so the
-		// interrupted flag never leaks into the next call on this module.
-		if canceled.Load() || timedOut.Load() {
-			w.reset()
-			if canceled.Load() && ctx.Err() != nil {
-				err = ctx.Err()
-			} else {
-				err = ErrTimeout
-			}
-			return
-		}
-		m.SetStepLimit(0)
-	}()
-	fn()
-	return nil
-}
-
-func (w *tsWorker) allocCopy(b []byte) int32 {
-	m := w.mod
-	if len(b) == 0 {
-		return tswasm.ShimMalloc(m, 1)
-	}
-	ptr := tswasm.ShimMalloc(m, int32(len(b)))
-	if ptr == 0 {
-		panic(errors.New("malloc returned null"))
-	}
-	copy(tswasm.Memory(m)[ptr:int(ptr)+len(b)], b)
-	return ptr
-}
-
-func (w *tsWorker) readUint32(ptr int32) uint32 {
-	mem := tswasm.Memory(w.mod)
-	return binary.LittleEndian.Uint32(mem[ptr : ptr+4])
-}
-
-func (w *tsWorker) readString(ptr int32, n uint32) string {
-	if ptr == 0 || n == 0 {
-		return ""
-	}
-	mem := tswasm.Memory(w.mod)
-	return string(mem[ptr : int(ptr)+int(n)])
-}
-
-func (w *tsWorker) ensureLanguage(id LanguageID) (langPtr, parserPtr int32, hl *compiledQuery, err error) {
-	if w.parsers[id] != 0 && w.hlQ[id] != nil {
-		return w.langs[id], w.parsers[id], w.hlQ[id], nil
-	}
-	m := w.mod
-	lp := tswasm.ShimLang(m, int32(id))
-	if lp == 0 {
-		return 0, 0, nil, fmt.Errorf("%w: id=%d", ErrUnknownLanguage, id)
-	}
-	pp := tswasm.ShimParserNew(m, lp)
-	if pp == 0 {
-		return 0, 0, nil, fmt.Errorf("treesitter: failed to create parser for %s", catalog[id].Key)
-	}
-	scm, ok := readQueryFile(catalog[id].Key, "highlights.scm")
-	if !ok {
-		tswasm.ShimParserDelete(m, pp)
-		return 0, 0, nil, fmt.Errorf("treesitter: missing highlights.scm for %s", catalog[id].Key)
-	}
-	q, qerr := w.compileQuery(lp, scm)
-	if qerr != nil {
-		tswasm.ShimParserDelete(m, pp)
-		return 0, 0, nil, fmt.Errorf("treesitter: compile %s highlights: %w", catalog[id].Key, qerr)
-	}
-	w.langs[id] = lp
-	w.parsers[id] = pp
-	w.hlQ[id] = q
-	return lp, pp, q, nil
-}
-
-func (w *tsWorker) ensureInjections(id LanguageID, langPtr int32) *compiledQuery {
-	if w.injInit[id] {
-		return w.injQ[id]
-	}
-	w.injInit[id] = true
-	scm, ok := readQueryFile(catalog[id].Key, "injections.scm")
-	if !ok {
-		return nil
-	}
-	q, err := w.compileQuery(langPtr, scm)
-	if err != nil {
-		return nil
-	}
-	w.injQ[id] = q
-	return q
-}
-
-func (w *tsWorker) highlightAndCollectInjections(ctx context.Context, id LanguageID, src []byte, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
-	if natives[id] != nil {
-		return w.native.highlight(ctx, &w.engine.cfg, id, src, from, to, wantInjections)
-	}
-	return w.highlightWasm(ctx, id, src, from, to, wantInjections)
-}
-
-func (w *tsWorker) highlightWasm(ctx context.Context, id LanguageID, src []byte, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
-	var (
-		spans []syntax.Span
-		injs  []injectionRange
-		opErr error
-	)
-	callErr := w.callWithin(ctx, func() {
-		langPtr, parserPtr, hlQ, err := w.ensureLanguage(id)
-		if err != nil {
-			opErr = err
-			return
-		}
-		m := w.mod
-		srcPtr := w.allocCopy(src)
-		defer tswasm.ShimFree(m, srcPtr)
-
-		treePtr := tswasm.ShimParse(m, parserPtr, 0, srcPtr, int32(len(src)))
-		if treePtr == 0 {
-			opErr = errors.New("treesitter: parse returned null")
-			return
-		}
-		defer tswasm.ShimTreeDelete(m, treePtr)
-
-		caps := w.runCaptures(hlQ, treePtr, src, from, to)
-		spans = resolveSpans(caps, hlQ.tokens)
-
-		if wantInjections {
-			if injQ := w.ensureInjections(id, langPtr); injQ != nil {
-				injs = w.extractInjections(injQ, treePtr, src, from, to)
-			}
-		}
-	})
-	if callErr != nil {
-		return nil, nil, callErr
-	}
-	if opErr != nil {
-		return nil, nil, opErr
-	}
-	return spans, injs, nil
 }

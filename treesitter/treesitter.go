@@ -1,7 +1,6 @@
 // Package treesitter supplies ggcode's embedded 18-language tree-sitter syntax
-// highlighting engine, compiled ahead-of-time from official tree-sitter
-// grammars via goccy/wasm2go with zero CGO and zero external Wasm runtime
-// dependencies.
+// highlighting engine: Go parsers generated from the official tree-sitter
+// grammars, without cgo or other dependencies.
 //
 // Importing this package has no init() side effects and does not import ggui.
 // Opt in by passing treesitter.Registry() to ggcode.WithRegistry or
@@ -18,14 +17,12 @@ import (
 	"github.com/ggstaxx/ggcode/syntax"
 )
 
-//go:generate sh internal/tsgen/build.sh
 //go:generate sh internal/gen/build.sh
 
 //go:embed queries
 var queryFS embed.FS
 
-// LanguageID identifies a compiled grammar inside the static tswasm module.
-// IDs match shim_lang() in internal/tsgen/shim.c.
+// LanguageID identifies an embedded grammar.
 type LanguageID int32
 
 const (

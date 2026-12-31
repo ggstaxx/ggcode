@@ -6,7 +6,7 @@ Code widgets and zero-CGO pure-Go tree-sitter syntax highlighting for [ggui](htt
 
 - `github.com/ggstaxx/ggcode`: ggui widgets (`CodeBlock`, `CodeBlockOf`, `MarkdownCode`), mount-scoped async driver (`Live`), theme-aware light/dark palettes (`ThemePalette`), and `ggui.Env` helpers (`WithRegistry`, `WithPalette`). Does not link embedded grammars unless opted in.
 - `github.com/ggstaxx/ggcode/syntax`: UI-independent highlighting contracts (`Token`, `Style`, `Palette`, `Span`, `Text`, `Point`, `InputEdit`, `Highlights`, `Session`, `Language`, `Registry`, `Chain`, `MapCapture`, `NormalizeSpans`, `Shift`).
-- `github.com/ggstaxx/ggcode/treesitter`: Opt-in 18-language tree-sitter engine compiled ahead-of-time via `goccy/wasm2go` (`go`, `rust`, `python`, `javascript`, `typescript`, `tsx`, `json`, `yaml`, `toml`, `sql`, `bash`, `css`, `html`, `c`, `cpp`, `markdown`, `markdown_inline`, `diff`) with language injections, deterministic step budget, timeout, and context cancellation.
+- `github.com/ggstaxx/ggcode/treesitter`: Opt-in 18-language tree-sitter engine with Go parsers generated from the official grammars (`go`, `rust`, `python`, `javascript`, `typescript`, `tsx`, `json`, `yaml`, `toml`, `sql`, `bash`, `css`, `html`, `c`, `cpp`, `markdown`, `markdown_inline`, `diff`) with language injections, deterministic step budget, timeout, and context cancellation.
 
 ## Quick Start
 

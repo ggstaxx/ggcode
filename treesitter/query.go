@@ -3,19 +3,14 @@ package treesitter
 import (
 	"bytes"
 	"container/heap"
-	"encoding/binary"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/ggstaxx/ggcode/syntax"
-	"github.com/ggstaxx/ggcode/treesitter/internal/tswasm"
-	tsbase "github.com/ggstaxx/ggcode/treesitter/internal/tswasm/base"
 )
 
 type compiledQuery struct {
-	ptr      int32 // TSQuery*
 	names    []string
 	tokens   []syntax.Token
 	patterns []patternInfo
@@ -57,89 +52,9 @@ type rawCapture struct {
 	pattern    int
 }
 
-type rawMatch struct {
-	pattern  int
-	captures []rawCapture
-}
-
 type injectionRange struct {
 	language   string
 	start, end int
-}
-
-var queryErrorKinds = [...]string{"", "syntax", "node type", "field", "capture", "structure", "language"}
-
-func (w *tsWorker) compileQuery(langPtr int32, source string) (*compiledQuery, error) {
-	m := w.mod
-	srcPtr := w.allocCopy([]byte(source))
-	defer tswasm.ShimFree(m, srcPtr)
-	outPtr := tswasm.ShimMalloc(m, 8)
-	defer tswasm.ShimFree(m, outPtr)
-
-	qPtr := tswasm.ShimQueryNew(m, langPtr, srcPtr, int32(len(source)), outPtr)
-	if qPtr == 0 {
-		off := int(w.readUint32(outPtr))
-		code := int(w.readUint32(outPtr + 4))
-		kind := "unknown"
-		if code >= 0 && code < len(queryErrorKinds) {
-			kind = queryErrorKinds[code]
-		}
-		return nil, fmt.Errorf("query %s error at byte %d", kind, off)
-	}
-
-	q := &compiledQuery{ptr: qPtr}
-	if err := w.loadQueryMetadata(q); err != nil {
-		tswasm.ShimQueryDelete(m, qPtr)
-		return nil, err
-	}
-	return q, nil
-}
-
-func (w *tsWorker) loadQueryMetadata(q *compiledQuery) error {
-	m := w.mod
-	lenPtr := tswasm.ShimMalloc(m, 4)
-	defer tswasm.ShimFree(m, lenPtr)
-
-	readStr := func(fn func(*tsbase.Module, int32, int32, int32) int32, id uint32) string {
-		p := fn(m, q.ptr, int32(id), lenPtr)
-		n := w.readUint32(lenPtr)
-		return w.readString(p, n)
-	}
-
-	nCaps := int(tswasm.ShimQueryCaptureCount(m, q.ptr))
-	q.names = make([]string, nCaps)
-	q.tokens = make([]syntax.Token, nCaps)
-	for i := range nCaps {
-		name := readStr(tswasm.ShimQueryCaptureName, uint32(i))
-		q.names[i] = name
-		q.tokens[i] = syntax.MapCapture(name)
-	}
-
-	nPats := int(tswasm.ShimQueryPatternCount(m, q.ptr))
-	q.patterns = make([]patternInfo, nPats)
-	for pat := range nPats {
-		p := tswasm.ShimQueryPredicates(m, q.ptr, int32(pat), lenPtr)
-		steps := int(w.readUint32(lenPtr))
-		if steps == 0 || p == 0 {
-			continue
-		}
-		raw := bytes.Clone(tswasm.Memory(m)[p : int(p)+steps*8])
-		var args []predArg
-		for s := range steps {
-			typ := binary.LittleEndian.Uint32(raw[s*8:])
-			val := binary.LittleEndian.Uint32(raw[s*8+4:])
-			switch typ {
-			case 0: // TSQueryPredicateStepTypeDone
-				q.addPredicate(pat, args)
-				args = args[:0]
-			case 1: // TSQueryPredicateStepTypeCapture
-				args = append(args, predArg{capture: true, id: val})
-			case 2: // TSQueryPredicateStepTypeString
-				args = append(args, predArg{id: val, str: readStr(tswasm.ShimQueryStringValue, val)})
-			}
-		}
-	}
-	return nil
 }
 
 func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
@@ -223,54 +138,6 @@ func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
 	pi.preds = append(pi.preds, p)
 }
 
-func (w *tsWorker) runMatches(q *compiledQuery, treePtr int32, src []byte, start, end int) []rawMatch {
-	m := w.mod
-	lenPtr := tswasm.ShimMalloc(m, 4)
-	defer tswasm.ShimFree(m, lenPtr)
-
-	bufPtr := tswasm.ShimQueryMatches(m, q.ptr, treePtr, int32(start), int32(end), int32(w.engine.cfg.matchLimit), lenPtr)
-	n := int(w.readUint32(lenPtr))
-	if n == 0 || bufPtr == 0 {
-		return nil
-	}
-	raw := tswasm.Memory(m)[bufPtr : int(bufPtr)+n*4]
-
-	var out []rawMatch
-	var caps []rawCapture
-	for i := 0; i+2 <= n; {
-		pat := int(binary.LittleEndian.Uint32(raw[i*4:]))
-		nc := int(binary.LittleEndian.Uint32(raw[(i+1)*4:]))
-		i += 2
-		if i+nc*3 > n {
-			break
-		}
-		caps = caps[:0]
-		for range nc {
-			caps = append(caps, rawCapture{
-				index:   int(binary.LittleEndian.Uint32(raw[i*4:])),
-				start:   int(binary.LittleEndian.Uint32(raw[(i+1)*4:])),
-				end:     int(binary.LittleEndian.Uint32(raw[(i+2)*4:])),
-				pattern: pat,
-			})
-			i += 3
-		}
-		if pat < len(q.patterns) && !q.patterns[pat].holds(caps, src) {
-			continue
-		}
-		out = append(out, rawMatch{pattern: pat, captures: slices.Clone(caps)})
-	}
-	return out
-}
-
-func (w *tsWorker) runCaptures(q *compiledQuery, treePtr int32, src []byte, start, end int) []rawCapture {
-	var out []rawCapture
-	for _, m := range w.runMatches(q, treePtr, src, start, end) {
-		out = q.appendCaptures(out, m.captures, start, end)
-	}
-	slices.SortStableFunc(out, byPosition)
-	return out
-}
-
 // appendCaptures appends the captures of a match that highlight something in
 // [start, end).
 func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) []rawCapture {
@@ -282,14 +149,6 @@ func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) [
 			continue
 		}
 		out = append(out, c)
-	}
-	return out
-}
-
-func (w *tsWorker) extractInjections(q *compiledQuery, treePtr int32, src []byte, start, end int) []injectionRange {
-	var out []injectionRange
-	for _, m := range w.runMatches(q, treePtr, src, start, end) {
-		out = q.appendInjections(out, m.pattern, m.captures, src)
 	}
 	return out
 }

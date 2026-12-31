@@ -1,8 +1,8 @@
 #!/bin/sh
-# Regenerates the parser packages under ../grammars from pinned grammars.
+# Regenerates the parser packages under ../grammars and the queries under
+# ../../queries from pinned grammars.
 #
-# Needs curl, tar, shasum (or sha256sum), clang and go. The versions must match those
-# in ../tsgen/build.sh, because the queries are shared.
+# Needs curl, tar, shasum (or sha256sum), clang and go.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -84,3 +84,50 @@ mdinline markdown tree-sitter-markdown-inline
 difflang diff
 EOF
 for pid in $pids; do wait "$pid"; done
+
+# Collect pinned queries and upstream licenses under treesitter/queries/<lang>/.
+queries_root=$here/../../queries
+
+concat() {
+  : > "$2"
+  for q in $1; do
+    printf '; From %s/%s\n\n' "${q%%:*}" "${q#*:}" >> "$2"
+    cat "$work/${q%%:*}/${q#*:}" >> "$2"
+    printf '\n' >> "$2"
+  done
+}
+
+collect_queries() {
+  name=$1 hl=$2 inj=$3 lics=$4
+  dir="$queries_root/$name"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  concat "$hl" "$dir/highlights.scm"
+  [ -z "$inj" ] || concat "$inj" "$dir/injections.scm"
+  for l in $lics; do
+    if [ "$l" = "${lics%% *}" ]; then
+      cp "$work/${l%%:*}/${l#*:}" "$dir/LICENSE"
+    else
+      cp "$work/${l%%:*}/${l#*:}" "$dir/LICENSE.${l%%:*}"
+    fi
+  done
+}
+
+collect_queries go              "go:queries/highlights.scm" "" "go:LICENSE"
+collect_queries rust            "rust:queries/highlights.scm" "rust:queries/injections.scm" "rust:LICENSE"
+collect_queries python          "python:queries/highlights.scm" "" "python:LICENSE"
+collect_queries javascript      "javascript:queries/highlights.scm javascript:queries/highlights-jsx.scm javascript:queries/highlights-params.scm" "javascript:queries/injections.scm" "javascript:LICENSE"
+collect_queries typescript      "javascript:queries/highlights.scm typescript:queries/highlights.scm" "javascript:queries/injections.scm" "typescript:LICENSE javascript:LICENSE"
+collect_queries tsx             "javascript:queries/highlights.scm javascript:queries/highlights-jsx.scm typescript:queries/highlights.scm" "javascript:queries/injections.scm" "typescript:LICENSE javascript:LICENSE"
+collect_queries json            "json:queries/highlights.scm" "" "json:LICENSE"
+collect_queries yaml            "yaml:queries/highlights.scm" "" "yaml:LICENSE"
+collect_queries toml            "toml:queries/highlights.scm" "" "toml:LICENSE"
+collect_queries sql             "sql:queries/highlights.scm" "" "sql:LICENSE"
+collect_queries bash            "bash:queries/highlights.scm" "" "bash:LICENSE"
+collect_queries css             "css:queries/highlights.scm" "" "css:LICENSE"
+collect_queries html            "html:queries/highlights.scm" "html:queries/injections.scm" "html:LICENSE"
+collect_queries c               "c:queries/highlights.scm" "" "c:LICENSE"
+collect_queries cpp             "c:queries/highlights.scm cpp:queries/highlights.scm" "cpp:queries/injections.scm" "cpp:LICENSE c:LICENSE"
+collect_queries markdown        "markdown:tree-sitter-markdown/queries/highlights.scm" "markdown:tree-sitter-markdown/queries/injections.scm" "markdown:LICENSE"
+collect_queries markdown_inline "markdown:tree-sitter-markdown-inline/queries/highlights.scm" "markdown:tree-sitter-markdown-inline/queries/injections.scm" "markdown:LICENSE"
+collect_queries diff            "diff:queries/highlights.scm" "diff:queries/injections.scm" "diff:LICENSE"
