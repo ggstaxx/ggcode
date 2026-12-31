@@ -290,6 +290,91 @@ func TestLiveDoesNotRetryErrorInfinitely(t *testing.T) {
 	}
 }
 
+func TestLiveAsyncSetTextClearsStaleEqualLengthHighlights(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	var first atomic.Bool
+	lang := syntax.LanguageFunc(syntax.LanguageInfo{ID: "test", Name: "Test"},
+		func(ctx context.Context, src string) ([]syntax.Span, error) {
+			if first.CompareAndSwap(false, true) {
+				// First call completes immediately with a span ending at byte 4.
+				return []syntax.Span{{Start: 0, End: 4, Token: syntax.TokenKeyword}}, nil
+			}
+			started <- src
+			select {
+			case <-release:
+				return []syntax.Span{{Start: 0, End: len(src), Token: syntax.TokenComment}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+
+	var live *ggcode.Live
+	p := ggui.NewProbe(ggui.Component(func(b ggui.Build) ggui.Widget {
+		live = ggcode.NewLive(b.Port(), ggcode.LiveOptions{SyncBytes: -1})
+		b.OnCleanup(live.Close)
+		return widget.Text("host")
+	}), ggui.Sz(200, 100))
+	defer p.Close()
+	p.Frame()
+
+	live.SetLanguage(lang)
+	live.SetText(syntax.String("func a"))
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p.Frame()
+		if hl := live.Current(); hl != nil && !live.Busy() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if live.Current() == nil {
+		t.Fatal("expected initial async highlights")
+	}
+
+	// Replace with an equal-length (6 bytes) UTF-8 string whose rune boundary
+	// falls at byte 3 (not byte 4). Old highlights must be cleared immediately.
+	live.SetText(syntax.String("한글"))
+	<-started
+	if got := live.Current(); got != nil {
+		t.Fatalf("stale equal-length highlights were not cleared on async SetText: %+v", got)
+	}
+	close(release)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p.Frame()
+		if hl := live.Current(); hl != nil && !live.Busy() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if hl := live.Current(); hl == nil || hl.Len() != len("한글") {
+		t.Fatalf("expected updated highlights for UTF-8 text, got %v", hl)
+	}
+}
+
+func TestCodeBlockOfReactiveUpdate(t *testing.T) {
+	t.Parallel()
+	src := ggui.State("func first() {}\n")
+	block := ggcode.CodeBlockOf(src).Language("go")
+	p := ggui.NewProbe(
+		ggcode.WithRegistry(treesitter.Registry(), widget.Column(block)),
+		ggui.Sz(420, 180),
+	)
+	defer p.Close()
+	if _, ok := p.Semantics().Find(ggui.RoleText, "func first() {}\n"); !ok {
+		t.Fatalf("initial reactive code missing:\n%s", p.Semantics())
+	}
+
+	p.Set(src, "func second() {}\n")
+	p.Frame()
+	if _, ok := p.Semantics().Find(ggui.RoleText, "func second() {}\n"); !ok {
+		t.Fatalf("updated reactive code missing:\n%s", p.Semantics())
+	}
+}
+
 func TestMarkdownOnCodeIntegration(t *testing.T) {
 	t.Parallel()
 	md := "# Title\n\n```go\nfunc hello() {}\n```\n"

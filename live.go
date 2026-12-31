@@ -198,21 +198,23 @@ func (l *Live) SetText(text syntax.Text) {
 	if canSync {
 		sess := l.ensureSessionLocked()
 		l.inFlight = true
-		l.mu.Unlock()
-
-		ctx := context.Background()
+		var ctx context.Context
 		var cancel context.CancelFunc
 		if l.syncBudget > 0 && l.hasPort {
-			ctx, cancel = context.WithTimeout(ctx, l.syncBudget)
+			ctx, cancel = context.WithTimeout(context.Background(), l.syncBudget)
+		} else {
+			ctx, cancel = context.WithCancel(context.Background())
 		}
+		l.cancel = cancel
+		l.mu.Unlock()
+
 		hl, err := sess.Update(ctx, text, nil)
-		if cancel != nil {
-			cancel()
-		}
+		cancel()
 
 		var closeStale syntax.Session
 		l.mu.Lock()
 		l.inFlight = false
+		l.cancel = nil
 		if l.closed || l.sess != sess {
 			closeStale = sess
 		} else if err == nil && l.gen == gen {
@@ -220,7 +222,10 @@ func (l *Live) SetText(text syntax.Text) {
 			l.hasSucceeded = true
 		} else if err != nil && l.syncBudget > 0 && l.hasPort && ctx.Err() != nil && l.gen == gen {
 			// Sync budget exceeded: hand off cleanly to background worker.
+			l.current = nil
 			l.enqueueLocked(gen, text, nil, false)
+		} else if l.gen == gen {
+			l.current = nil
 		}
 		l.mu.Unlock()
 
@@ -230,8 +235,12 @@ func (l *Live) SetText(text syntax.Text) {
 		return
 	}
 
-	// Asynchronous worker path: coalesce into the single pending slot and
-	// cancel any stale in-flight parse so the worker picks up this text next.
+	// Asynchronous worker path: discard highlights from the previous snapshot
+	// (an equal-length replacement would otherwise apply stale byte offsets and
+	// could split a multi-byte UTF-8 rune), coalesce into the single pending
+	// slot, and cancel any stale in-flight parse so the worker picks up this
+	// text next.
+	l.current = nil
 	if l.inFlight && l.cancel != nil {
 		l.cancel()
 	}
@@ -289,14 +298,18 @@ func (l *Live) Edit(text syntax.Text, edit syntax.InputEdit) {
 		if l.hasSucceeded {
 			edits = []syntax.InputEdit{edit}
 		}
+		ctx, cancel := context.WithCancel(context.Background())
 		l.inFlight = true
+		l.cancel = cancel
 		l.mu.Unlock()
 
-		hl, err := sess.Update(context.Background(), text, edits)
+		hl, err := sess.Update(ctx, text, edits)
+		cancel()
 
 		var closeStale syntax.Session
 		l.mu.Lock()
 		l.inFlight = false
+		l.cancel = nil
 		if l.closed || l.sess != sess {
 			closeStale = sess
 		} else if err == nil && l.gen == gen {

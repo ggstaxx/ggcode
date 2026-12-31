@@ -16,7 +16,7 @@ import (
 type CodeBlockWidget struct {
 	*ggui.ComponentWidget
 	inner        *ui.CodeBlockWidget
-	codeVal      *ggui.StateValue[string]
+	code         string
 	codeReader   ggui.Readable[string]
 	language     string
 	header       string
@@ -32,8 +32,8 @@ type CodeBlockWidget struct {
 // Highlight language.
 func CodeBlock(code string) *CodeBlockWidget {
 	c := &CodeBlockWidget{
-		inner:   ui.CodeBlock(code),
-		codeVal: ggui.State(code),
+		inner: ui.CodeBlock(code),
+		code:  code,
 	}
 	c.ComponentWidget = ggui.Component(c.build)
 	return c
@@ -56,7 +56,7 @@ func (c *CodeBlockWidget) build(b ggui.Build) ggui.Widget {
 		if c.codeReader != nil {
 			code = r.Get(c.codeReader)
 		} else {
-			code = r.Get(c.codeVal)
+			code = c.code
 		}
 		if c.destructive || code == "" {
 			live.SetLanguage(nil)
@@ -164,7 +164,7 @@ func (c *CodeBlockWidget) LineStyles(styles map[int]ui.CodeLineStyle) *CodeBlock
 // BindCode.
 func (c *CodeBlockWidget) Code(code string) *CodeBlockWidget {
 	c.codeReader = nil
-	c.codeVal = ggui.State(code)
+	c.code = code
 	c.inner.Code(code)
 	return c
 }

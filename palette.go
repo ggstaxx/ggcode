@@ -25,112 +25,76 @@ func ThemePalette(t theme.Theme) syntax.Palette {
 	}
 }
 
+func rgb(r, g, b uint8) color.RGBA { return color.RGBA{R: r, G: g, B: b, A: 0xff} }
+
+var (
+	lightStyles = [...]syntax.Style{
+		syntax.TokenKeyword:      {Color: rgb(0x89, 0x30, 0xa8)},
+		syntax.TokenOperator:     {Color: rgb(0x05, 0x50, 0xae)},
+		syntax.TokenString:       {Color: rgb(0x11, 0x63, 0x29)},
+		syntax.TokenStringEscape: {Color: rgb(0x95, 0x38, 0x00)},
+		syntax.TokenNumber:       {Color: rgb(0x95, 0x38, 0x00)},
+		syntax.TokenConstant:     {Color: rgb(0x95, 0x38, 0x00)},
+		syntax.TokenType:         {Color: rgb(0x0a, 0x5f, 0x73)},
+		syntax.TokenFunction:     {Color: rgb(0x09, 0x50, 0xae)},
+		syntax.TokenMethod:       {Color: rgb(0x09, 0x50, 0xae)},
+		syntax.TokenProperty:     {Color: rgb(0x05, 0x50, 0xae)},
+		syntax.TokenAttribute:    {Color: rgb(0x05, 0x50, 0xae)},
+		syntax.TokenParameter:    {Color: rgb(0x95, 0x38, 0x00)},
+		syntax.TokenTag:          {Color: rgb(0x11, 0x63, 0x29)},
+		syntax.TokenNamespace:    {Color: rgb(0x66, 0x39, 0xba)},
+		syntax.TokenDiffAdd:      {Color: rgb(0x11, 0x63, 0x29)},
+		syntax.TokenDiffDelete:   {Color: rgb(0xcf, 0x22, 0x2e)},
+		syntax.TokenHeading:      {Color: rgb(0x05, 0x50, 0xae), Bold: true},
+		syntax.TokenEmphasis:     {Color: rgb(0x89, 0x30, 0xa8), Italic: true},
+		syntax.TokenStrong:       {Color: rgb(0x95, 0x38, 0x00), Bold: true},
+		syntax.TokenLink:         {Color: rgb(0x09, 0x69, 0xda), Underline: true},
+		syntax.TokenCode:         {Color: rgb(0x11, 0x63, 0x29)},
+	}
+	darkStyles = [...]syntax.Style{
+		syntax.TokenKeyword:      {Color: rgb(0xc6, 0x78, 0xdd)},
+		syntax.TokenOperator:     {Color: rgb(0x79, 0xc0, 0xff)},
+		syntax.TokenString:       {Color: rgb(0x98, 0xc3, 0x79)},
+		syntax.TokenStringEscape: {Color: rgb(0x56, 0xb6, 0xc2)},
+		syntax.TokenNumber:       {Color: rgb(0xd1, 0x9a, 0x66)},
+		syntax.TokenConstant:     {Color: rgb(0xd1, 0x9a, 0x66)},
+		syntax.TokenType:         {Color: rgb(0xe5, 0xc0, 0x7b)},
+		syntax.TokenFunction:     {Color: rgb(0x61, 0xaf, 0xef)},
+		syntax.TokenMethod:       {Color: rgb(0x61, 0xaf, 0xef)},
+		syntax.TokenProperty:     {Color: rgb(0xe0, 0x6c, 0x75)},
+		syntax.TokenAttribute:    {Color: rgb(0xe0, 0x6c, 0x75)},
+		syntax.TokenParameter:    {Color: rgb(0xd1, 0x9a, 0x66)},
+		syntax.TokenTag:          {Color: rgb(0xe0, 0x6c, 0x75)},
+		syntax.TokenNamespace:    {Color: rgb(0xe5, 0xc0, 0x7b)},
+		syntax.TokenDiffAdd:      {Color: rgb(0x7e, 0xe7, 0x87)},
+		syntax.TokenDiffDelete:   {Color: rgb(0xff, 0x7b, 0x72)},
+		syntax.TokenHeading:      {Color: rgb(0x79, 0xc0, 0xff), Bold: true},
+		syntax.TokenEmphasis:     {Color: rgb(0xc6, 0x78, 0xdd), Italic: true},
+		syntax.TokenStrong:       {Color: rgb(0xd1, 0x9a, 0x66), Bold: true},
+		syntax.TokenLink:         {Color: rgb(0x58, 0xa6, 0xff), Underline: true},
+		syntax.TokenCode:         {Color: rgb(0x98, 0xc3, 0x79)},
+	}
+)
+
 func (p themePalette) SyntaxStyle(tok syntax.Token) syntax.Style {
-	if tok == syntax.TokenPlain {
+	switch tok {
+	case syntax.TokenPlain:
 		return syntax.Style{}
+	case syntax.TokenComment:
+		return syntax.Style{Color: p.mutedFg, Italic: true}
+	case syntax.TokenPunctuation:
+		return syntax.Style{Color: p.mutedFg}
+	case syntax.TokenVariable:
+		return syntax.Style{Color: p.fg}
 	}
+	table := &lightStyles
 	if p.dark {
-		return p.darkStyle(tok)
+		table = &darkStyles
 	}
-	return p.lightStyle(tok)
-}
-
-func (p themePalette) lightStyle(tok syntax.Token) syntax.Style {
-	switch tok {
-	case syntax.TokenComment:
-		return syntax.Style{Color: p.mutedFg, Italic: true}
-	case syntax.TokenKeyword:
-		return syntax.Style{Color: color.RGBA{R: 0x89, G: 0x30, B: 0xa8, A: 0xff}}
-	case syntax.TokenOperator:
-		return syntax.Style{Color: color.RGBA{R: 0x05, G: 0x50, B: 0xae, A: 0xff}}
-	case syntax.TokenPunctuation:
-		return syntax.Style{Color: p.mutedFg}
-	case syntax.TokenString:
-		return syntax.Style{Color: color.RGBA{R: 0x11, G: 0x63, B: 0x29, A: 0xff}}
-	case syntax.TokenStringEscape:
-		return syntax.Style{Color: color.RGBA{R: 0x95, G: 0x38, B: 0x00, A: 0xff}}
-	case syntax.TokenNumber, syntax.TokenConstant:
-		return syntax.Style{Color: color.RGBA{R: 0x95, G: 0x38, B: 0x00, A: 0xff}}
-	case syntax.TokenType:
-		return syntax.Style{Color: color.RGBA{R: 0x0a, G: 0x5f, B: 0x73, A: 0xff}}
-	case syntax.TokenFunction, syntax.TokenMethod:
-		return syntax.Style{Color: color.RGBA{R: 0x09, G: 0x50, B: 0xae, A: 0xff}}
-	case syntax.TokenProperty, syntax.TokenAttribute:
-		return syntax.Style{Color: color.RGBA{R: 0x05, G: 0x50, B: 0xae, A: 0xff}}
-	case syntax.TokenVariable:
-		return syntax.Style{Color: p.fg}
-	case syntax.TokenParameter:
-		return syntax.Style{Color: color.RGBA{R: 0x95, G: 0x38, B: 0x00, A: 0xff}}
-	case syntax.TokenTag:
-		return syntax.Style{Color: color.RGBA{R: 0x11, G: 0x63, B: 0x29, A: 0xff}}
-	case syntax.TokenNamespace:
-		return syntax.Style{Color: color.RGBA{R: 0x66, G: 0x39, B: 0xba, A: 0xff}}
-	case syntax.TokenDiffAdd:
-		return syntax.Style{Color: color.RGBA{R: 0x11, G: 0x63, B: 0x29, A: 0xff}}
-	case syntax.TokenDiffDelete:
-		return syntax.Style{Color: color.RGBA{R: 0xcf, G: 0x22, B: 0x2e, A: 0xff}}
-	case syntax.TokenHeading:
-		return syntax.Style{Color: color.RGBA{R: 0x05, G: 0x50, B: 0xae, A: 0xff}, Bold: true}
-	case syntax.TokenEmphasis:
-		return syntax.Style{Color: color.RGBA{R: 0x89, G: 0x30, B: 0xa8, A: 0xff}, Italic: true}
-	case syntax.TokenStrong:
-		return syntax.Style{Color: color.RGBA{R: 0x95, G: 0x38, B: 0x00, A: 0xff}, Bold: true}
-	case syntax.TokenLink:
-		return syntax.Style{Color: color.RGBA{R: 0x09, G: 0x69, B: 0xda, A: 0xff}, Underline: true}
-	case syntax.TokenCode:
-		return syntax.Style{Color: color.RGBA{R: 0x11, G: 0x63, B: 0x29, A: 0xff}}
-	default:
-		return syntax.Style{}
+	if int(tok) < len(table) {
+		return table[tok]
 	}
-}
-
-func (p themePalette) darkStyle(tok syntax.Token) syntax.Style {
-	switch tok {
-	case syntax.TokenComment:
-		return syntax.Style{Color: p.mutedFg, Italic: true}
-	case syntax.TokenKeyword:
-		return syntax.Style{Color: color.RGBA{R: 0xc6, G: 0x78, B: 0xdd, A: 0xff}}
-	case syntax.TokenOperator:
-		return syntax.Style{Color: color.RGBA{R: 0x79, G: 0xc0, B: 0xff, A: 0xff}}
-	case syntax.TokenPunctuation:
-		return syntax.Style{Color: p.mutedFg}
-	case syntax.TokenString:
-		return syntax.Style{Color: color.RGBA{R: 0x98, G: 0xc3, B: 0x79, A: 0xff}}
-	case syntax.TokenStringEscape:
-		return syntax.Style{Color: color.RGBA{R: 0x56, G: 0xb6, B: 0xc2, A: 0xff}}
-	case syntax.TokenNumber, syntax.TokenConstant:
-		return syntax.Style{Color: color.RGBA{R: 0xd1, G: 0x9a, B: 0x66, A: 0xff}}
-	case syntax.TokenType:
-		return syntax.Style{Color: color.RGBA{R: 0xe5, G: 0xc0, B: 0x7b, A: 0xff}}
-	case syntax.TokenFunction, syntax.TokenMethod:
-		return syntax.Style{Color: color.RGBA{R: 0x61, G: 0xaf, B: 0xef, A: 0xff}}
-	case syntax.TokenProperty, syntax.TokenAttribute:
-		return syntax.Style{Color: color.RGBA{R: 0xe0, G: 0x6c, B: 0x75, A: 0xff}}
-	case syntax.TokenVariable:
-		return syntax.Style{Color: p.fg}
-	case syntax.TokenParameter:
-		return syntax.Style{Color: color.RGBA{R: 0xd1, G: 0x9a, B: 0x66, A: 0xff}}
-	case syntax.TokenTag:
-		return syntax.Style{Color: color.RGBA{R: 0xe0, G: 0x6c, B: 0x75, A: 0xff}}
-	case syntax.TokenNamespace:
-		return syntax.Style{Color: color.RGBA{R: 0xe5, G: 0xc0, B: 0x7b, A: 0xff}}
-	case syntax.TokenDiffAdd:
-		return syntax.Style{Color: color.RGBA{R: 0x7e, G: 0xe7, B: 0x87, A: 0xff}}
-	case syntax.TokenDiffDelete:
-		return syntax.Style{Color: color.RGBA{R: 0xff, G: 0x7b, B: 0x72, A: 0xff}}
-	case syntax.TokenHeading:
-		return syntax.Style{Color: color.RGBA{R: 0x79, G: 0xc0, B: 0xff, A: 0xff}, Bold: true}
-	case syntax.TokenEmphasis:
-		return syntax.Style{Color: color.RGBA{R: 0xc6, G: 0x78, B: 0xdd, A: 0xff}, Italic: true}
-	case syntax.TokenStrong:
-		return syntax.Style{Color: color.RGBA{R: 0xd1, G: 0x9a, B: 0x66, A: 0xff}, Bold: true}
-	case syntax.TokenLink:
-		return syntax.Style{Color: color.RGBA{R: 0x58, G: 0xa6, B: 0xff, A: 0xff}, Underline: true}
-	case syntax.TokenCode:
-		return syntax.Style{Color: color.RGBA{R: 0x98, G: 0xc3, B: 0x79, A: 0xff}}
-	default:
-		return syntax.Style{}
-	}
+	return syntax.Style{}
 }
 
 func isDarkColor(c color.Color) bool {
