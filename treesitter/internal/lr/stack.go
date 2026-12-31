@@ -47,12 +47,14 @@ type stackHead struct {
 }
 
 type stack struct {
-	nodes  []stackNode
-	more   [][]stackLink
-	heads  []stackHead
-	trees  *forest
-	slices []stackSlice
-	iters  []stackIter
+	nodes     []stackNode
+	more      [][]stackLink
+	heads     []stackHead
+	trees     *forest
+	slices    []stackSlice
+	iters     []stackIter
+	treeArena []uint32   // backing store for stackSlice.trees during walk
+	freeTrees [][]uint32 // recycled stackIter.trees buffers
 
 	// Links normally lead to older nodes, except where versions merged:
 	// linkedTo is the newest node that a node from linkedFrom on leads to.
@@ -64,6 +66,7 @@ func (s *stack) reset() {
 	s.more = s.more[:0]
 	clear(s.heads)
 	s.heads = append(s.heads[:0], stackHead{})
+	s.treeArena = s.treeArena[:0]
 	s.linkedFrom, s.linkedTo = ^uint32(0), 0
 }
 
@@ -275,10 +278,34 @@ const (
 
 const maxIters = 64
 
+func (s *stack) allocIterTrees(src []uint32) []uint32 {
+	var buf []uint32
+	if n := len(s.freeTrees); n > 0 {
+		buf = s.freeTrees[n-1][:0]
+		s.freeTrees = s.freeTrees[:n-1]
+	}
+	return append(buf, src...)
+}
+
+func (s *stack) releaseIterTrees(buf []uint32) {
+	if cap(buf) > 0 && len(s.freeTrees) < maxIters {
+		s.freeTrees = append(s.freeTrees, buf[:0])
+	}
+}
+
 // walk follows every path down from version v. The result is valid until
 // the next call.
 func (s *stack) walk(v int, mode popMode, goal int) []stackSlice {
-	s.slices, s.iters = s.slices[:0], append(s.iters[:0], stackIter{node: s.heads[v].node})
+	// popError may run inside recoverTo while an outer popCount result is still
+	// being iterated, so keep earlier arena entries intact for popError.
+	if mode != popError {
+		s.treeArena = s.treeArena[:0]
+	}
+	s.slices = s.slices[:0]
+	for i := range s.iters {
+		s.releaseIterTrees(s.iters[i].trees)
+	}
+	s.iters = append(s.iters[:0], stackIter{node: s.heads[v].node, trees: s.allocIterTrees(nil)})
 	var summary []summaryEntry
 	found := false
 	for len(s.iters) > 0 {
@@ -317,11 +344,19 @@ func (s *stack) walk(v int, mode popMode, goal int) []stackSlice {
 				}
 			}
 			if pop {
-				trees := slices.Clone(it.trees)
-				slices.Reverse(trees)
+				from := len(s.treeArena)
+				for k := len(it.trees) - 1; k >= 0; k-- {
+					s.treeArena = append(s.treeArena, it.trees[k])
+				}
+				to := len(s.treeArena)
+				var trees []uint32
+				if to > from {
+					trees = s.treeArena[from:to:to]
+				}
 				s.addSlice(v, it.node, trees)
 			}
 			if stop {
+				s.releaseIterTrees(it.trees)
 				s.iters = slices.Delete(s.iters, i, i+1)
 				i--
 				size--
@@ -336,7 +371,7 @@ func (s *stack) walk(v int, mode popMode, goal int) []stackSlice {
 					}
 					link = *s.linkAt(n, j)
 					to = len(s.iters)
-					s.iters = append(s.iters, stackIter{trees: slices.Clone(s.iters[i].trees), count: s.iters[i].count})
+					s.iters = append(s.iters, stackIter{trees: s.allocIterTrees(s.iters[i].trees), count: s.iters[i].count})
 				}
 				next := &s.iters[to]
 				next.node = link.node

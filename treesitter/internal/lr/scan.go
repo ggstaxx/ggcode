@@ -2,6 +2,7 @@ package lr
 
 import (
 	"errors"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -43,6 +44,11 @@ type Lexer struct {
 	width  uint32
 	read   uint32 // end of the text looked at
 	column bool   // Column was called
+
+	colValid bool
+	colStart uint32 // byte offset of the start of the cached line
+	colByte  uint32 // byte offset where colCount was computed
+	colCount uint32
 }
 
 // touch records that the text at offset pos was looked at.
@@ -100,9 +106,55 @@ func (l *Lexer) AtEOF() bool { return int(l.pos.bytes) >= len(l.text) }
 // Column returns the number of characters before the lookahead on its line.
 func (l *Lexer) Column() uint32 {
 	l.column = true
+	pos := l.pos.bytes
+	if l.colValid && pos >= l.colByte {
+		if pos == l.colByte {
+			return l.colCount
+		}
+		seg := l.text[l.colByte:pos]
+		ascii := true
+		hasNL := false
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			if c == '\n' {
+				hasNL = true
+				break
+			}
+			if c >= utf8.RuneSelf {
+				ascii = false
+			}
+		}
+		if !hasNL {
+			if ascii {
+				l.colCount += uint32(len(seg))
+				l.colByte = pos
+				return l.colCount
+			}
+			if l.colByte == l.colStart || l.text[l.colByte-1] < utf8.RuneSelf {
+				l.colCount += countRunesBackward(l.text, l.colByte, pos)
+				l.colByte = pos
+				return l.colCount
+			}
+		}
+	}
+	lineStart := uint32(0)
+	if nl := strings.LastIndexByte(l.text[:pos], '\n'); nl >= 0 {
+		lineStart = uint32(nl + 1)
+	}
+	n := countRunesBackward(l.text, lineStart, pos)
+	l.colValid, l.colStart, l.colByte, l.colCount = true, lineStart, pos, n
+	return n
+}
+
+func countRunesBackward(text string, from, to uint32) uint32 {
 	n := uint32(0)
-	for i := int(l.pos.bytes); i > 0 && l.text[i-1] != '\n'; {
-		r, size := utf8.DecodeLastRuneInString(l.text[:i])
+	for i := int(to); i > int(from); {
+		if text[i-1] < utf8.RuneSelf {
+			i--
+			n++
+			continue
+		}
+		r, size := utf8.DecodeLastRuneInString(text[from:i])
 		i -= size
 		if i > 0 || r != '\ufeff' {
 			n++

@@ -442,18 +442,17 @@ func (q *Query) index(l *Language) {
 			}
 		}
 		first(seq)
-		slices.Sort(syms)
-		for _, s := range slices.Compact(syms) {
-			switch {
-			case any:
-			case s == symError:
-				q.onError = append(q.onError, uint16(i))
-			default:
-				q.bySymbol[s] = append(q.bySymbol[s], uint16(i))
-			}
-		}
 		if any {
 			q.anywhere = append(q.anywhere, uint16(i))
+			continue
+		}
+		slices.Sort(syms)
+		for _, s := range slices.Compact(syms) {
+			if s == symError {
+				q.onError = append(q.onError, uint16(i))
+			} else {
+				q.bySymbol[s] = append(q.bySymbol[s], uint16(i))
+			}
 		}
 	}
 }
@@ -476,6 +475,7 @@ type Matcher struct {
 	root    uint32
 	frames  []frame
 	caps    []Capture
+	ends    []uint32
 	found   int
 	steps   int
 	err     error
@@ -502,9 +502,8 @@ type frame struct {
 // cover the whole text.
 func (m *Matcher) Run(q *Query, t *Tree, from, to int, segments []Segment, skip func(Segment), report func(pattern int, root uint32, captures []Capture) error) error {
 	m.nodes, m.report = t.Nodes, report
-	m.frames, m.caps = m.frames[:0], m.caps[:0]
+	m.frames, m.caps, m.ends = m.frames[:0], m.caps[:0], m.ends[:0]
 	m.steps, m.err = 0, nil
-	var ends []uint32 // of the ancestors, if the query looks at siblings
 	for i := uint32(0); int(i) < len(m.nodes); {
 		if len(segments) > 0 && segments[0].From == i {
 			skip(segments[0])
@@ -514,13 +513,13 @@ func (m *Matcher) Run(q *Query, t *Tree, from, to int, segments []Segment, skip 
 		n := &m.nodes[i]
 		end := n.Next
 		if q.siblings {
-			for len(ends) > 0 && ends[len(ends)-1] <= i {
-				ends = ends[:len(ends)-1]
+			for len(m.ends) > 0 && m.ends[len(m.ends)-1] <= i {
+				m.ends = m.ends[:len(m.ends)-1]
 			}
-			if len(ends) > 0 {
-				end = ends[len(ends)-1]
+			if len(m.ends) > 0 {
+				end = m.ends[len(m.ends)-1]
 			}
-			ends = append(ends, n.Next)
+			m.ends = append(m.ends, n.Next)
 		}
 		inside := int(n.End) > from && int(n.Start) < to || n.Start == n.End && int(n.Start) >= from && int(n.Start) < to
 		if inside || q.siblings {

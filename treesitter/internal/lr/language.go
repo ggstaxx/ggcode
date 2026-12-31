@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
-	"sort"
+	"slices"
 	"sync"
 	"unicode/utf8"
 )
@@ -352,12 +352,35 @@ func (l *Language) charClasses(r *reader) {
 		return
 	}
 	index := map[[256]uint16]uint8{}
+	uniform := map[uint16]uint8{}
 	l.page = make([]uint8, (utf8.MaxRune+1)>>8)
 	k := 0
 	var block [256]uint16
 	for p := range l.page {
+		start := rune(p << 8)
+		for k+1 < len(runs) && runs[k+1].start <= start {
+			k++
+		}
+		if p > 0 && (k+1 == len(runs) || runs[k+1].start >= start+256) {
+			cls := runs[k].class
+			id, ok := uniform[cls]
+			if !ok {
+				for i := range block {
+					block[i] = cls
+				}
+				id, ok = index[block]
+				if !ok {
+					id = uint8(len(index))
+					index[block] = id
+					l.blocks = append(l.blocks, block[:]...)
+				}
+				uniform[cls] = id
+			}
+			l.page[p] = id
+			continue
+		}
 		for i := range block {
-			c := rune(p<<8 | i)
+			c := start | rune(i)
 			for k+1 < len(runs) && runs[k+1].start <= c {
 				k++
 			}
@@ -470,9 +493,8 @@ func (l *Language) next(state, sym uint16) uint16 {
 }
 
 func (l *Language) isReserved(state, sym uint16) bool {
-	set := l.reserved[l.modes[state].reserved]
-	i := sort.Search(len(set), func(i int) bool { return set[i] >= sym })
-	return i < len(set) && set[i] == sym
+	_, ok := slices.BinarySearch(l.reserved[l.modes[state].reserved], sym)
+	return ok
 }
 
 func (l *Language) visibleNamed(sym uint16) (visible, named bool) {

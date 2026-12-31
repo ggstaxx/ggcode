@@ -1,6 +1,7 @@
 package lr_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -102,6 +103,42 @@ func TestDepth(t *testing.T) {
 		if len(tree.Nodes) < 2*n || int(tree.Nodes[0].Next) != len(tree.Nodes) {
 			t.Errorf("%d nodes, root ends at %d", len(tree.Nodes), tree.Nodes[0].Next)
 		}
+	}
+}
+
+func TestUpdateAbortReturnsNilSegmentsAndRecovers(t *testing.T) {
+	t.Parallel()
+	lang := golang.Language()
+	src1 := "package p\nfunc a() int { return 1 }\nfunc b() int { return 2 }\n"
+	src2 := "package p\nfunc a() int { return 1 }\nfunc b() int { return 3 }\n"
+	var p lr.Parser
+	var t0, t1, want lr.Tree
+	if err := p.Parse(lang, src1, &t0); err != nil {
+		t.Fatal(err)
+	}
+	// First successful incremental update produces non-empty reused segments.
+	segs, err := p.Update(lang, src2, &t0, &t1)
+	if err != nil || len(segs) == 0 {
+		t.Fatalf("expected reused segments, got segs=%d err=%v", len(segs), err)
+	}
+	t0, t1 = t1, t0
+
+	// Aborted update must return nil segments and leave previous state usable.
+	abort := errors.New("abort")
+	p.Check = func(int) error { return abort }
+	if segs, err := p.Update(lang, src1, &t0, &t1); !errors.Is(err, abort) || segs != nil {
+		t.Fatalf("aborted Update = (%v, %v), want (nil, abort)", segs, err)
+	}
+	p.Check = nil
+	if _, err := p.Update(lang, src1, &t0, &t1); err != nil {
+		t.Fatalf("Update after abort: %v", err)
+	}
+	var full lr.Parser
+	if err := full.Parse(lang, src1, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(t1.Nodes, want.Nodes) {
+		t.Fatal("tree after aborted Update differs from full Parse")
 	}
 }
 

@@ -26,11 +26,12 @@ type Parser struct {
 	// Failed counts how often an external scanner failed.
 	Failed int
 
-	lang    *Language
-	lexer   Lexer
-	scanner Scanner
-	saved   []byte // scanner state after the last token
-	resumed []byte // scanner state before it
+	lang     *Language
+	lexer    Lexer
+	scanner  Scanner
+	scanners map[*Language]Scanner
+	saved    []byte // scanner state after the last token
+	resumed  []byte // scanner state before it
 	forest  forest
 	stack   stack
 
@@ -65,9 +66,22 @@ func (p *Parser) Parse(lang *Language, src string, t *Tree) error {
 	if len(src) > math.MaxInt32 {
 		return ErrTooLong
 	}
-	p.lang = lang
-	p.scanner = nil
-	if lang.newScanner != nil {
+	if p.lang != lang {
+		if p.lang != nil && p.scanner != nil {
+			if p.scanners == nil {
+				p.scanners = map[*Language]Scanner{}
+			}
+			p.scanners[p.lang] = p.scanner
+		}
+		p.lang = lang
+		if lang.newScanner == nil {
+			p.scanner = nil
+		} else if sc := p.scanners[lang]; sc != nil {
+			p.scanner = sc
+		} else {
+			p.scanner = lang.newScanner()
+		}
+	} else if p.scanner == nil && lang.newScanner != nil {
 		p.scanner = lang.newScanner()
 	}
 	p.forest.reset(lang)
@@ -290,6 +304,9 @@ func (p *Parser) scan(state []byte, valid []bool) (found bool) {
 		if r := recover(); r != nil {
 			p.Failed++
 			p.scanner = p.lang.newScanner()
+			if p.scanners != nil {
+				p.scanners[p.lang] = p.scanner
+			}
 			found = false
 		}
 	}()
