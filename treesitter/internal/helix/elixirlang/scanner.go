@@ -191,7 +191,6 @@ func scan_quoted_content(lexer *lr.Lexer, info *QuotedContentInfo) bool {
 			}
 		}
 	}
-	return false
 }
 
 func scan_newline(lexer *lr.Lexer, valid_symbols []bool) bool {

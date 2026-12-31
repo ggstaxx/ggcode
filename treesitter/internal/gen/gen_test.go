@@ -62,6 +62,26 @@ func TestGenerateConflict(t *testing.T) {
 	}
 }
 
+func TestParseRegexEscapedBackslashShorthands(t *testing.T) {
+	// \\w must parse as a literal backslash followed by 'w', not \[0-9A-Za-z_].
+	r, err := parseRegex(`\\w`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.kind != reLiteral || string(r.text) != `\w` {
+		t.Fatalf(`parseRegex("\\w") = %+v, want literal \w`, r)
+	}
+
+	// Shorthand classes inside brackets and with trailing '-' must still parse cleanly.
+	r, err = parseRegex(`[\w-z]`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.kind != reClass || !r.class.has('a') || !r.class.has('-') || !r.class.has('z') || r.class.has('!') {
+		t.Fatalf("unexpected class for [\\w-z]: %+v", r)
+	}
+}
+
 // sexp formats the named nodes of a tree.
 func sexp(l *lr.Language, t *lr.Tree) string {
 	var b strings.Builder

@@ -65,8 +65,6 @@ func indent_vec_set_capacity(self *indent_vec, size int32) int32 {
 		self.capacity = size
 		if self.len_ > size {
 			self.len_ = size
-		} else {
-			self.len_ = self.len_
 		}
 		for i := self.len_; i < size; i++ {
 			*indent_vec_at_capacity(self, i) = INVALID_INDENT_VALUE

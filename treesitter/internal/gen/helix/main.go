@@ -211,11 +211,12 @@ func packageName(grammar string) string {
 // addGlob adds a pattern for paths in the simplest form there is for it.
 func (l *language) addGlob(glob string) {
 	if i := strings.IndexByte(glob, '{'); i >= 0 {
-		n := strings.IndexByte(glob[i:], '}')
-		for s := range strings.SplitSeq(glob[i+1:i+n], ",") {
-			l.addGlob(glob[:i] + s + glob[i+n+1:])
+		if n := strings.IndexByte(glob[i:], '}'); n >= 0 {
+			for s := range strings.SplitSeq(glob[i+1:i+n], ",") {
+				l.addGlob(glob[:i] + s + glob[i+n+1:])
+			}
+			return
 		}
-		return
 	}
 	glob = strings.TrimPrefix(strings.ToLower(glob), "**/")
 	switch ext, ok := strings.CutPrefix(glob, "*."); {

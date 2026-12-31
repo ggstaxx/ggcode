@@ -162,7 +162,19 @@ func (g *gen) choose(n *node, t *ctype, format string) {
 		c = c.Inner[0]
 	}
 	if c.Kind != "ConditionalOperator" {
-		g.p(format, g.value(n, t).s)
+		var d *decl
+		if ref := strip(n); ref.Kind == "DeclRefExpr" {
+			d = g.decls[ref.Ref.ID]
+		}
+		wasUsed := d == nil || d.used
+		val := g.value(n, t).s
+		if lhs, ok := strings.CutSuffix(format, " = %s"); ok && strings.ReplaceAll(lhs, "%%", "%") == val && pure(n) {
+			if d != nil && !wasUsed {
+				d.used = false
+			}
+			return
+		}
+		g.p(format, val)
 		return
 	}
 	g.p("if %s {", g.cond(c.Inner[0]).s)
@@ -172,8 +184,15 @@ func (g *gen) choose(n *node, t *ctype, format string) {
 		g.choose(c.Inner[2], t, format)
 		return
 	}
+	elsePos := g.out.Len()
 	g.p("} else {")
+	bodyPos := g.out.Len()
 	g.choose(c.Inner[2], t, format)
+	if g.out.Len() == bodyPos {
+		s := g.out.String()[:elsePos]
+		g.out.Reset()
+		g.out.WriteString(s)
+	}
 	g.p("}")
 }
 
@@ -529,16 +548,15 @@ func flows(n *node, end func(*node) bool) bool {
 	case "LabelStmt":
 		return end(n.Inner[0])
 	case "ForStmt":
-		return n.Inner[2].Kind == "" && !breaks(n.Inner[4])
+		return alwaysTrue(n.Inner[2]) && !breaks(n.Inner[4])
 	case "WhileStmt":
-		c := strip(n.Inner[0])
-		return c.Kind == "IntegerLiteral" && text(c) != "0" && !breaks(n.Inner[1])
+		return alwaysTrue(n.Inner[0]) && !breaks(n.Inner[1])
 	case "SwitchStmt":
 		list := clauses(n, func(*node) string { return "" })
 		other := false
 		for i, c := range list {
 			other = other || c.other
-			if slices.ContainsFunc(c.body, breaks) {
+			if breaksList(c.body) {
 				return false
 			}
 			if !leavesList(c.body) && i == len(list)-1 {
@@ -550,6 +568,36 @@ func flows(n *node, end func(*node) bool) bool {
 	return false
 }
 
+func alwaysTrue(n *node) bool {
+	if n.Kind == "" {
+		return true
+	}
+	c := strip(n)
+	switch c.Kind {
+	case "IntegerLiteral":
+		return text(c) != "0"
+	case "CXXBoolLiteralExpr":
+		return text(c) == "true"
+	}
+	return false
+}
+
+// breaksList reports whether any reachable statement in stmts breaks out of
+// the enclosing loop or switch, mirroring list's dead-code pruning.
+func breaksList(stmts []*node) bool {
+	dead := false
+	for _, s := range stmts {
+		if s.Kind == "LabelStmt" {
+			dead = false
+		}
+		if !dead && breaks(s) {
+			return true
+		}
+		dead = dead || leaves(s)
+	}
+	return false
+}
+
 // breaks reports whether n breaks out of the statement around it.
 func breaks(n *node) bool {
 	switch n.Kind {
@@ -557,6 +605,8 @@ func breaks(n *node) bool {
 		return true
 	case "ForStmt", "WhileStmt", "DoStmt", "SwitchStmt":
 		return false
+	case "CompoundStmt":
+		return breaksList(n.Inner)
 	}
 	return slices.ContainsFunc(n.Inner, breaks)
 }

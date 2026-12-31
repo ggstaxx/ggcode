@@ -46,14 +46,8 @@ type regexParser struct {
 	fold bool
 }
 
-// asciiClasses gives \w, \s and \d their ASCII meaning. Grammars that want
-// Unicode ask for it with \p.
-var asciiClasses = strings.NewReplacer(
-	`\w`, `[0-9A-Za-z_]`, `\s`, `[\t-\r ]`, `\d`, `[0-9]`,
-	`\W`, `[^0-9A-Za-z_]`, `\S`, `[^\t-\r ]`, `\D`, `[^0-9]`)
-
 func parseRegex(pattern string, fold bool) (*regex, error) {
-	p := &regexParser{src: []rune(asciiClasses.Replace(pattern)), fold: fold}
+	p := &regexParser{src: []rune(pattern), fold: fold}
 	r, err := p.alternation()
 	if err == nil && p.pos < len(p.src) {
 		err = errors.New("unbalanced )")
@@ -282,13 +276,13 @@ func (p *regexParser) bracket() (charSet, error) {
 		if err != nil {
 			return nil, err
 		}
-		if p.pos+1 < len(p.src) && p.src[p.pos] == '-' && p.src[p.pos+1] != ']' && p.src[p.pos+1] != '-' {
+		if lo.size() == 1 && p.pos+1 < len(p.src) && p.src[p.pos] == '-' && p.src[p.pos+1] != ']' && p.src[p.pos+1] != '-' {
 			p.pos++
 			hi, err := p.classAtom()
 			if err != nil {
 				return nil, err
 			}
-			if lo.size() != 1 || hi.size() != 1 || lo[0].lo > hi[0].lo {
+			if hi.size() != 1 || lo[0].lo > hi[0].lo {
 				return nil, errors.New("invalid class range")
 			}
 			lo = charSet{{lo[0].lo, hi[0].hi}}
@@ -353,6 +347,18 @@ func (p *regexParser) escape() (charSet, error) {
 		return oneChar('\v'), nil
 	case 'a':
 		return oneChar('\a'), nil
+	case 'd':
+		return charSet{{'0', '9' + 1}}, nil
+	case 'D':
+		return charSet{{'0', '9' + 1}}.negate(), nil
+	case 's':
+		return charSet{{'\t', '\r' + 1}, {' ', ' ' + 1}}, nil
+	case 'S':
+		return charSet{{'\t', '\r' + 1}, {' ', ' ' + 1}}.negate(), nil
+	case 'w':
+		return charSet{{'0', '9' + 1}, {'A', 'Z' + 1}, {'_', '_' + 1}, {'a', 'z' + 1}}, nil
+	case 'W':
+		return charSet{{'0', '9' + 1}, {'A', 'Z' + 1}, {'_', '_' + 1}, {'a', 'z' + 1}}.negate(), nil
 	case 'x':
 		return p.hex(2)
 	case 'u':

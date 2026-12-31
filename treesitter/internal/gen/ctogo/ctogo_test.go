@@ -100,3 +100,39 @@ func TestTranslateFails(t *testing.T) {
 		}
 	}
 }
+
+func TestTranslateVetCleanPatterns(t *testing.T) {
+	const extra = `
+static bool inf_for(TSLexer *lexer) {
+  for (bool ok = false; true; ok = true) {
+    if (lexer->eof(lexer)) return ok;
+    lexer->advance(lexer, false);
+  }
+}
+static int switch_dead_break(int x) {
+  switch (x) {
+  case 0: { return 1; break; }
+  default: { return 2; } break;
+  }
+  return 0;
+}
+static void clamp_self(int *p, int lim) {
+  *p = *p > lim ? lim : *p;
+}
+`
+	src := strings.Replace(scanner, "enum TokenType", extra+"\nenum TokenType", 1)
+	src = strings.Replace(src, "int n = 0;", "int n = switch_dead_break(0); clamp_self(&n, 5); if (inf_for(lexer)) return true;", 1)
+	got, err := translate(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "*p = *p") {
+		t.Errorf("unexpected self-assignment in translation:\n%s", got)
+	}
+	if strings.Contains(got, "return false\n}") {
+		t.Errorf("unexpected unreachable return after infinite for-loop:\n%s", got)
+	}
+	if strings.Contains(got, "return 0\n}") {
+		t.Errorf("unexpected unreachable return after exhaustive switch:\n%s", got)
+	}
+}

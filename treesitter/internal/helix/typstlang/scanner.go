@@ -2506,7 +2506,6 @@ func scanner_termination(self *scanner, lexer *lr.Lexer, valid []bool, at uint64
 			return TERMINATION_NONE
 		}
 	}
-	return TERMINATION_NONE
 }
 
 func scanner_container_push(self *scanner, container uint32) {
