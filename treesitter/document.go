@@ -2,7 +2,6 @@ package treesitter
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 
@@ -40,9 +39,12 @@ type parsed struct {
 
 // update highlights src. Which edits led to it does not matter: comparing the
 // texts takes next to no time.
-func (d *document) update(ctx context.Context, e *Engine, src string, depth int) error {
+func (d *document) update(ctx context.Context, e *Engine, b *budget, src string, depth int) error {
 	if d.valid && d.src == src {
 		return nil
+	}
+	if err := b.check(0); err != nil {
+		return err
 	}
 	w, err := e.acquireWorker(ctx)
 	if err != nil {
@@ -53,12 +55,12 @@ func (d *document) update(ctx context.Context, e *Engine, src string, depth int)
 	var spans []syntax.Span
 	var injs []injectionRange
 	if first {
-		spans, injs, err = w.highlight(ctx, &e.cfg, d.lang, src, 0, len(src), depth < maxInjectionDepth)
+		spans, injs, err = w.highlightWithBudget(b, d.lang, src, 0, len(src), depth < maxInjectionDepth)
 	} else {
 		if d.parsed == nil {
 			d.parsed = new(parsed)
 		}
-		spans, injs, err = w.highlightAgain(ctx, &e.cfg, d, src, depth < maxInjectionDepth)
+		spans, injs, err = w.highlightAgain(b, d, src, depth < maxInjectionDepth)
 	}
 	e.releaseWorker(w)
 	if err != nil {
@@ -77,8 +79,8 @@ func (d *document) update(ctx context.Context, e *Engine, src string, depth int)
 			if len(p.pieces) == 1 {
 				text = strings.Clone(text) // it must not keep the whole text alive
 			}
-			if err := sub.update(ctx, e, text, depth+1); err != nil {
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if err := sub.update(ctx, e, b, text, depth+1); err != nil {
+				if isAbortError(err) {
 					return err
 				}
 				complete = false // leave it out, but try again next time
@@ -277,13 +279,12 @@ func (o *overlay) flush(outer []syntax.Span) []syntax.Span {
 }
 
 // highlightAgain is highlight for a document that has been parsed before.
-func (w *worker) highlightAgain(ctx context.Context, cfg *engineConfig, d *document, src string, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
-	if err := ctx.Err(); err != nil {
+func (w *worker) highlightAgain(b *budget, d *document, src string, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+	if err := b.check(0); err != nil {
 		return nil, nil, err
 	}
 	p := d.parsed
-	check := newCheck(ctx, cfg)
-	p.parser.Check, w.matcher.Check = check, check
+	p.parser.Check, w.matcher.Check = b.fn, b.fn
 	parsing := true
 	defer func() {
 		p.parser.Check, w.matcher.Check = nil, nil

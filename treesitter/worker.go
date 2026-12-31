@@ -125,26 +125,44 @@ type worker struct {
 	caps    []rawCapture
 }
 
-// newCheck returns a function that enforces the limits of an update, given the
-// steps since its last call.
-func newCheck(ctx context.Context, cfg *engineConfig) func(steps int) error {
+// budget enforces the step limit, wall-clock timeout, and context cancellation
+// shared across a highlight call and all of its nested language injections.
+type budget struct {
+	ctx      context.Context
+	limit    uint64
+	used     uint64
+	deadline time.Time
+	err      error
+	fn       func(int) error
+}
+
+func newBudget(ctx context.Context, cfg *engineConfig) *budget {
 	var deadline time.Time
 	if cfg.timeout > 0 {
 		deadline = time.Now().Add(cfg.timeout)
 	}
-	used := uint64(0)
-	return func(steps int) error {
-		if used += uint64(steps); cfg.stepBudget > 0 && used > cfg.stepBudget {
-			return ErrStepLimit
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return ErrTimeout
-		}
-		return nil
+	b := &budget{ctx: ctx, limit: cfg.stepBudget, deadline: deadline}
+	b.fn = b.check
+	return b
+}
+
+func (b *budget) check(steps int) error {
+	if b.err != nil {
+		return b.err
 	}
+	if b.used += uint64(steps); b.limit > 0 && b.used > b.limit {
+		b.err = ErrStepLimit
+		return b.err
+	}
+	if err := b.ctx.Err(); err != nil {
+		b.err = err
+		return b.err
+	}
+	if !b.deadline.IsZero() && time.Now().After(b.deadline) {
+		b.err = ErrTimeout
+		return b.err
+	}
+	return nil
 }
 
 // trapError is the error for a panic. Translated C scanners panic where C
@@ -153,12 +171,15 @@ func trapError(id LanguageID, r any) error {
 	return fmt.Errorf("%w: %s: %v", ErrTrap, id.config().Key, r)
 }
 
-func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
-	if err := ctx.Err(); err != nil {
+func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src string, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
+	return w.highlightWithBudget(newBudget(ctx, cfg), id, src, from, to, wantInjections)
+}
+
+func (w *worker) highlightWithBudget(b *budget, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+	if err := b.check(0); err != nil {
 		return nil, nil, err
 	}
-	check := newCheck(ctx, cfg)
-	w.parser.Check, w.matcher.Check = check, check
+	w.parser.Check, w.matcher.Check = b.fn, b.fn
 	defer func() {
 		w.parser.Check, w.matcher.Check = nil, nil
 		if r := recover(); r != nil {

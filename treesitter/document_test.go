@@ -111,6 +111,82 @@ func TestSessionKeepsLittle(t *testing.T) {
 	if s.doc.parsed != nil {
 		t.Error("the syntax tree is kept")
 	}
+
+	// Editing allocates parsed state; clearing to empty releases it again.
+	if _, err := s.Update(context.Background(), syntax.String(samples["go"]+"// edit\n"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.doc.parsed == nil {
+		t.Fatal("expected parsed state after edit")
+	}
+	if _, err := s.Update(context.Background(), syntax.String(""), nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.doc.parsed != nil || s.doc.src != "" || len(s.doc.inner) != 0 {
+		t.Errorf("empty update retained document state: src=%d parsed=%v inner=%d", len(s.doc.src), s.doc.parsed != nil, len(s.doc.inner))
+	}
+}
+
+func TestSharedBudgetAcrossInjections(t *testing.T) {
+	// A markdown document with many fenced Go blocks must hit the shared
+	// step budget and timeout rather than giving each injection a fresh budget.
+	var sb strings.Builder
+	for range 80 {
+		sb.WriteString("```go\npackage p\nfunc f(x int) int { return x + 1 }\n```\n\n")
+	}
+	md := sb.String()
+
+	e := NewEngine(WithWorkers(1), WithTimeout(0), WithStepBudget(20_000))
+	defer e.Close()
+	if _, err := e.Highlight("markdown", md); !errors.Is(err, ErrStepLimit) {
+		t.Fatalf("expected shared ErrStepLimit across injections, got %v", err)
+	}
+
+	eTimeout := NewEngine(WithWorkers(1), WithStepBudget(0), WithTimeout(time.Nanosecond))
+	defer eTimeout.Close()
+	if _, err := eTimeout.Highlight("markdown", md); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected shared ErrTimeout across injections, got %v", err)
+	}
+}
+
+func TestPredicateAnyOfAndEqCapture(t *testing.T) {
+	src := "foo bar baz"
+	caps := []rawCapture{
+		{start: 0, end: 3, index: 0},  // foo
+		{start: 4, end: 7, index: 0},  // bar
+		{start: 0, end: 3, index: 1},  // foo
+		{start: 8, end: 11, index: 1}, // baz
+	}
+
+	// #any-any-of? @0 "bar" "qux" -> true (second @0 matches)
+	p := predicate{kind: predAnyOf, any: true, capture: 0, other: -1, set: map[string]bool{"bar": true, "qux": true}}
+	if !p.holds(caps, src) {
+		t.Error("#any-any-of? should hold when any capture is in set")
+	}
+	p.set = map[string]bool{"qux": true}
+	if p.holds(caps, src) {
+		t.Error("#any-any-of? should fail when no capture is in set")
+	}
+	// #any-not-any-of? @0 "foo" -> true ("bar" is not in set)
+	p = predicate{kind: predAnyOf, any: true, neg: true, capture: 0, other: -1, set: map[string]bool{"foo": true}}
+	if !p.holds(caps, src) {
+		t.Error("#any-not-any-of? should hold when any capture is outside set")
+	}
+	p.set = map[string]bool{"foo": true, "bar": true}
+	if p.holds(caps, src) {
+		t.Error("#any-not-any-of? should fail when all captures are in set")
+	}
+
+	// #eq? @0 @1 with unequal counts: @0 has 1 ("foo"), @1 has 2 ("foo", "baz") -> false.
+	unequal := []rawCapture{
+		{start: 0, end: 3, index: 0},
+		{start: 0, end: 3, index: 1},
+		{start: 8, end: 11, index: 1},
+	}
+	eq := predicate{kind: predEq, capture: 0, other: 1}
+	if eq.holds(unequal, src) {
+		t.Error("#eq? @0 @1 should fail when @1 has extra unmatched captures")
+	}
 }
 
 func BenchmarkSession(b *testing.B) {

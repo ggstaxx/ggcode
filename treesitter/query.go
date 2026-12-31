@@ -233,42 +233,26 @@ func captureText(src string, c rawCapture) string {
 	return src[c.start:c.end]
 }
 
-func nodesOf(caps []rawCapture, id uint32) []rawCapture {
-	var out []rawCapture
-	for _, c := range caps {
-		if c.index == int32(id) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 func (p *predicate) holds(caps []rawCapture, src string) bool {
-	nodes := nodesOf(caps, p.capture)
-	if p.kind == predAnyOf {
-		for _, c := range nodes {
-			if p.set[captureText(src, c)] == p.neg {
-				return false
-			}
-		}
-		return true
-	}
-	var others []rawCapture
 	if p.other >= 0 {
-		others = nodesOf(caps, uint32(p.other))
+		return p.holdsEqCapture(caps, src)
 	}
-	for i, c := range nodes {
+	capID := int32(p.capture)
+	found := false
+	for _, c := range caps {
+		if c.index != capID {
+			continue
+		}
+		found = true
+		text := captureText(src, c)
 		var ok bool
-		switch {
-		case p.kind == predMatch:
-			ok = p.re.MatchString(captureText(src, c))
-		case p.other >= 0:
-			if i >= len(others) {
-				break
-			}
-			ok = captureText(src, c) == captureText(src, others[i])
+		switch p.kind {
+		case predAnyOf:
+			ok = p.set[text]
+		case predMatch:
+			ok = p.re.MatchString(text)
 		default:
-			ok = captureText(src, c) == p.value
+			ok = text == p.value
 		}
 		ok = ok != p.neg
 		if p.any && ok {
@@ -278,7 +262,42 @@ func (p *predicate) holds(caps []rawCapture, src string) bool {
 			return false
 		}
 	}
-	return !p.any || len(nodes) == 0
+	return !p.any || !found
+}
+
+func (p *predicate) holdsEqCapture(caps []rawCapture, src string) bool {
+	capID, otherID := int32(p.capture), int32(p.other)
+	found := false
+	j := 0
+	for _, c := range caps {
+		if c.index != capID {
+			continue
+		}
+		found = true
+		for j < len(caps) && caps[j].index != otherID {
+			j++
+		}
+		ok := false
+		if j < len(caps) {
+			ok = captureText(src, c) == captureText(src, caps[j])
+			j++
+		}
+		ok = ok != p.neg
+		if p.any && ok {
+			return true
+		}
+		if !p.any && !ok {
+			return false
+		}
+	}
+	if found && !p.any {
+		for ; j < len(caps); j++ {
+			if caps[j].index == otherID {
+				return p.neg
+			}
+		}
+	}
+	return !p.any || !found
 }
 
 // resolveSpans collapses overlapping tree-sitter captures into non-overlapping

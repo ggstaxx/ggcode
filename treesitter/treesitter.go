@@ -5,7 +5,7 @@
 // Most languages, with their queries and file names, come from the Helix
 // editor; see helix.go and internal/gen/helix. A language costs memory once it
 // is used. Of the queries, only highlights and injections have an effect; the
-// predicate #is-not? and the capture injection.filename have none.
+// predicates #is-not? and #offset! and the capture injection.filename have none.
 //
 // The grammars and queries have licenses of their own, which are next to them.
 // Those queries that come from Helix are under the MPL 2.0.
@@ -317,7 +317,8 @@ func Languages() []string {
 }
 
 // Lookup maps spec (explicit Language, Path filename/extension, or FirstLine
-// shebang) to one of the built-in language configurations.
+// shebang) to one of the built-in language configurations. The slices in the
+// returned LanguageConfig are shared and must be treated as read-only.
 func Lookup(spec syntax.DocumentSpec) (LanguageConfig, bool) {
 	t := tables()
 	if lang := strings.ToLower(strings.TrimSpace(spec.Language)); lang != "" {

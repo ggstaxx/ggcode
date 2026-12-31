@@ -197,9 +197,10 @@ func (s *tsSession) Update(ctx context.Context, text syntax.Text, _ []syntax.Inp
 		return nil, err
 	}
 	if text == nil || text.Len() == 0 {
+		s.doc = document{lang: s.doc.lang}
 		return syntax.SpansOf(0, nil), nil
 	}
-	if err := s.doc.update(ctx, s.engine, syntax.TextString(text), 0); err != nil {
+	if err := s.doc.update(ctx, s.engine, newBudget(ctx, &s.engine.cfg), syntax.TextString(text), 0); err != nil {
 		return nil, err
 	}
 	return syntax.SpansOf(text.Len(), s.doc.spans), nil
@@ -245,11 +246,22 @@ func (e *Engine) releaseWorker(w *worker) {
 	}
 }
 
+func isAbortError(err error) bool {
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrTimeout) ||
+		errors.Is(err, ErrStepLimit)
+}
+
 func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src string, from, to, depth int) ([]syntax.Span, error) {
+	return e.highlightWithBudget(ctx, newBudget(ctx, &e.cfg), langID, src, from, to, depth)
+}
+
+func (e *Engine) highlightWithBudget(ctx context.Context, b *budget, langID LanguageID, src string, from, to, depth int) ([]syntax.Span, error) {
 	if len(src) == 0 {
 		return nil, nil
 	}
-	if err := ctx.Err(); err != nil {
+	if err := b.check(0); err != nil {
 		return nil, err
 	}
 	from = max(0, min(from, len(src)))
@@ -262,7 +274,7 @@ func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src s
 	if err != nil {
 		return nil, err
 	}
-	spans, injs, err := w.highlight(ctx, &e.cfg, langID, src, from, to, depth < maxInjectionDepth)
+	spans, injs, err := w.highlightWithBudget(b, langID, src, from, to, depth < maxInjectionDepth)
 	e.releaseWorker(w)
 	if err != nil {
 		return nil, err
@@ -274,8 +286,8 @@ func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src s
 	// Recursively highlight injected sub-ranges and overlay them onto outer spans.
 	var inner overlay
 	for _, p := range injectedParts(langID, injs, src, from, to) {
-		sub, err := e.highlightWithLang(ctx, p.lang, p.text, p.offset(from), p.offset(to), depth+1)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		sub, err := e.highlightWithBudget(ctx, b, p.lang, p.text, p.offset(from), p.offset(to), depth+1)
+		if isAbortError(err) {
 			return nil, err
 		}
 		if err == nil {
