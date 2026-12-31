@@ -303,14 +303,15 @@ func (p *predicate) holdsEqCapture(caps []rawCapture, src string) bool {
 // resolveSpans collapses overlapping tree-sitter captures into non-overlapping
 // syntax.Spans using tree-sitter's precedence rules (innermost wins, later
 // pattern wins for equal ranges) and merges adjacent identical tokens.
-func resolveSpans(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
+// dst and open are scratch buffers reused by the caller.
+func resolveSpans(caps []rawCapture, tokens []syntax.Token, dst []syntax.Span, open []int32) ([]syntax.Span, []int32) {
+	out := dst[:0]
+	open = open[:0]
 	if len(caps) == 0 {
-		return nil
+		return out, open
 	}
-	out := make([]syntax.Span, 0, len(caps))
 	// The captures that have started, the latest last. Those that have ended
 	// are removed when they come to the top.
-	var open []int32
 	at := 0
 	advance := func(to int) {
 		for at < to {
@@ -347,5 +348,5 @@ func resolveSpans(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
 		}
 	}
 	advance(last)
-	return out
+	return out, open
 }

@@ -123,6 +123,9 @@ type worker struct {
 	matcher lr.Matcher
 	tree    lr.Tree
 	caps    []rawCapture
+	out     []rawCapture
+	open    []int32
+	spans   []syntax.Span
 }
 
 // budget enforces the step limit, wall-clock timeout, and context cancellation
@@ -171,11 +174,23 @@ func trapError(id LanguageID, r any) error {
 	return fmt.Errorf("%w: %s: %v", ErrTrap, id.config().Key, r)
 }
 
-func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src string, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
-	return w.highlightWithBudget(newBudget(ctx, cfg), id, src, from, to, wantInjections)
+func (w *worker) resolve(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
+	slices.SortStableFunc(caps, byPosition)
+	w.spans, w.open = resolveSpans(caps, tokens, w.spans, w.open)
+	return w.spans
 }
 
-func (w *worker) highlightWithBudget(b *budget, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src string, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
+	spans, injs, err := w.highlightInto(newBudget(ctx, cfg), id, src, from, to, wantInjections)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.Clone(spans), injs, nil
+}
+
+// highlightInto highlights src into w.spans; callers must copy the returned
+// slice before releasing w or calling w again.
+func (w *worker) highlightInto(b *budget, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
 	if err := b.check(0); err != nil {
 		return nil, nil, err
 	}
@@ -196,15 +211,14 @@ func (w *worker) highlightWithBudget(b *budget, id LanguageID, src string, from,
 	if err := w.parser.Parse(l.load(), src, &w.tree); err != nil {
 		return nil, nil, err
 	}
-	var out []rawCapture
+	w.out = w.out[:0]
 	err = w.run(highlights, &w.tree, src, from, to, nil, nil, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {
-		out = highlights.appendCaptures(out, caps, from, to)
+		w.out = highlights.appendCaptures(w.out, caps, from, to)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	slices.SortStableFunc(out, byPosition)
-	spans = resolveSpans(out, highlights.tokens)
+	spans = w.resolve(w.out, highlights.tokens)
 	if wantInjections && injections != nil {
 		err = w.run(injections, &w.tree, src, from, to, nil, nil, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
 			injs = injections.appendInjections(injs, pattern, root, caps, nodes, &w.tree, src)

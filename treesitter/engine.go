@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -203,7 +204,7 @@ func (s *tsSession) Update(ctx context.Context, text syntax.Text, _ []syntax.Inp
 	if err := s.doc.update(ctx, s.engine, newBudget(ctx, &s.engine.cfg), syntax.TextString(text), 0); err != nil {
 		return nil, err
 	}
-	return syntax.SpansOf(text.Len(), s.doc.spans), nil
+	return s.doc.hl, nil
 }
 
 func (s *tsSession) Close() error {
@@ -274,11 +275,13 @@ func (e *Engine) highlightWithBudget(ctx context.Context, b *budget, langID Lang
 	if err != nil {
 		return nil, err
 	}
-	spans, injs, err := w.highlightWithBudget(b, langID, src, from, to, depth < maxInjectionDepth)
-	e.releaseWorker(w)
+	spans, injs, err := w.highlightInto(b, langID, src, from, to, depth < maxInjectionDepth)
 	if err != nil {
+		e.releaseWorker(w)
 		return nil, err
 	}
+	spans = slices.Clone(spans)
+	e.releaseWorker(w)
 	if len(injs) == 0 || depth >= maxInjectionDepth {
 		return syntax.NormalizeSpans(spans, len(src)), nil
 	}

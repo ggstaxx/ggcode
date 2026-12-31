@@ -15,7 +15,8 @@ import (
 type document struct {
 	lang  LanguageID
 	src   string
-	spans []syntax.Span // of src, including injected languages
+	spans []syntax.Span     // of src for injected sub-documents (depth > 0)
+	hl    syntax.Highlights // cached immutable snapshot for the root document (depth == 0)
 	valid bool
 
 	// Most texts never change, so this is nil until one does.
@@ -55,17 +56,31 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 	var spans []syntax.Span
 	var injs []injectionRange
 	if first {
-		spans, injs, err = w.highlightWithBudget(b, d.lang, src, 0, len(src), depth < maxInjectionDepth)
+		spans, injs, err = w.highlightInto(b, d.lang, src, 0, len(src), depth < maxInjectionDepth)
 	} else {
 		if d.parsed == nil {
 			d.parsed = new(parsed)
 		}
 		spans, injs, err = w.highlightAgain(b, d, src, depth < maxInjectionDepth)
 	}
-	e.releaseWorker(w)
 	if err != nil {
+		e.releaseWorker(w)
 		return err
 	}
+	if len(injs) == 0 || depth >= maxInjectionDepth {
+		if depth == 0 {
+			d.hl = syntax.SpansOf(len(src), spans)
+			d.spans = nil
+		} else {
+			d.spans = slices.Clone(syntax.NormalizeSpans(spans, len(src)))
+			d.hl = nil
+		}
+		e.releaseWorker(w)
+		d.src, d.inner, d.valid = src, nil, true
+		return nil
+	}
+	spans = slices.Clone(spans)
+	e.releaseWorker(w)
 
 	parts := injectedParts(d.lang, injs, src, 0, len(src))
 	old := d.inner
@@ -90,7 +105,15 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 		}
 		spans = inner.add(spans, sub.spans, p.pieces)
 	}
-	d.src, d.spans, d.valid = src, syntax.NormalizeSpans(inner.flush(spans), len(src)), complete
+	norm := syntax.NormalizeSpans(inner.flush(spans), len(src))
+	if depth == 0 {
+		d.hl = syntax.SpansOf(len(src), norm)
+		d.spans = nil
+	} else {
+		d.spans = norm
+		d.hl = nil
+	}
+	d.src, d.valid = src, complete
 	return nil
 }
 
@@ -352,6 +375,5 @@ func (w *worker) highlightAgain(b *budget, d *document, src string, wantInjectio
 		p.injections, p.spareInjs = injs, p.injections
 	}
 	p.sorted = append(p.sorted[:0], captures...)
-	slices.SortStableFunc(p.sorted, byPosition)
-	return resolveSpans(p.sorted, highlights.tokens), injs, nil
+	return w.resolve(p.sorted, highlights.tokens), injs, nil
 }
