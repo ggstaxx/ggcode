@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,8 +69,9 @@ type grammarQuery struct {
 
 func (l *grammar) queries(id LanguageID) (highlights, injections *grammarQuery, err error) {
 	l.once.Do(func() {
-		key := catalog[id].Key
-		src, ok := readQueryFile(key, "highlights.scm")
+		cfg := id.config()
+		key := cfg.Key
+		src, ok := cfg.readQueryFile("highlights.scm")
 		if !ok {
 			l.err = fmt.Errorf("treesitter: missing highlights.scm for %s", key)
 			return
@@ -78,9 +80,11 @@ func (l *grammar) queries(id LanguageID) (highlights, injections *grammarQuery, 
 			l.err = fmt.Errorf("treesitter: compile %s highlights: %w", key, l.err)
 			return
 		}
-		if src, ok := readQueryFile(key, "injections.scm"); ok {
+		if src, ok := cfg.readQueryFile("injections.scm"); ok {
 			// A broken injection query only disables injections.
-			l.injections, _ = compileQuery(l.load(), src)
+			if l.injections, _ = compileQuery(l.load(), src); l.injections != nil {
+				l.injections.helix = strings.HasPrefix(cfg.queries, "helix/")
+			}
 		}
 	})
 	return l.highlights, l.injections, l.err
@@ -146,10 +150,10 @@ func newCheck(ctx context.Context, cfg *engineConfig) func(steps int) error {
 // trapError is the error for a panic. Translated C scanners panic where C
 // would read outside an array.
 func trapError(id LanguageID, r any) error {
-	return fmt.Errorf("%w: %s: %v", ErrTrap, catalog[id].Key, r)
+	return fmt.Errorf("%w: %s: %v", ErrTrap, id.config().Key, r)
 }
 
-func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src []byte, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src string, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -163,16 +167,16 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 		}
 	}()
 
-	l := grammars[id]
+	l := id.grammar()
 	highlights, injections, err := l.queries(id)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := w.parser.Parse(l.load(), string(src), &w.tree); err != nil {
+	if err := w.parser.Parse(l.load(), src, &w.tree); err != nil {
 		return nil, nil, err
 	}
 	var out []rawCapture
-	err = w.run(highlights, &w.tree, src, from, to, nil, nil, func(_ int, _ uint32, caps []rawCapture) {
+	err = w.run(highlights, &w.tree, src, from, to, nil, nil, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {
 		out = highlights.appendCaptures(out, caps, from, to)
 	})
 	if err != nil {
@@ -181,8 +185,8 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 	slices.SortStableFunc(out, byPosition)
 	spans = resolveSpans(out, highlights.tokens)
 	if wantInjections && injections != nil {
-		err = w.run(injections, &w.tree, src, from, to, nil, nil, func(pattern int, root uint32, caps []rawCapture) {
-			injs = injections.appendInjections(injs, pattern, root, caps, src)
+		err = w.run(injections, &w.tree, src, from, to, nil, nil, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
+			injs = injections.appendInjections(injs, pattern, root, caps, nodes, &w.tree, src)
 		})
 		if err != nil {
 			return nil, nil, err
@@ -193,7 +197,7 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 
 // run calls f for the matches whose predicates hold. See lr.Matcher.Run for
 // segments and skip.
-func (w *worker) run(q *grammarQuery, tree *lr.Tree, src []byte, from, to int, segments []lr.Segment, skip func(lr.Segment), f func(pattern int, root uint32, caps []rawCapture)) error {
+func (w *worker) run(q *grammarQuery, tree *lr.Tree, src string, from, to int, segments []lr.Segment, skip func(lr.Segment), f func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture)) error {
 	if !q.Local() {
 		segments = nil
 	}
@@ -204,7 +208,7 @@ func (w *worker) run(q *grammarQuery, tree *lr.Tree, src []byte, from, to int, s
 			w.caps = append(w.caps, rawCapture{start: int(n.Start), end: int(n.End), index: int32(c.ID), pattern: int32(pattern), root: root})
 		}
 		if q.compiledQuery.patterns[pattern].holds(w.caps, src) {
-			f(pattern, root, w.caps)
+			f(pattern, root, w.caps, captures)
 		}
 		return nil
 	})

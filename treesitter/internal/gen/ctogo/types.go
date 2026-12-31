@@ -43,6 +43,7 @@ type record struct {
 	name   string // empty if anonymous
 	fields []*field
 	array  bool // Array(T)
+	embeds bool // begins with the fields of an Array(T)
 	global bool // needs a declaration
 }
 
@@ -174,7 +175,12 @@ func (t *ctype) String() string {
 func (r *record) body() string {
 	var b strings.Builder
 	b.WriteString("struct {\n")
-	for _, f := range r.fields {
+	fields := r.fields
+	if r.embeds {
+		fmt.Fprintf(&b, "crt.Array[%s]\n", fields[0].t.root().elem)
+		fields = fields[3:]
+	}
+	for _, f := range fields {
 		fmt.Fprintf(&b, "%s %s\n", f.name, f.t)
 	}
 	b.WriteString("}")

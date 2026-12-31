@@ -114,7 +114,8 @@ func (p *regexParser) quantified(r *regex) (*regex, error) {
 			q.min, q.max = 1, -1
 		case p.accept("?"):
 			q.max = 1
-		case p.accept("{"):
+		case p.counted():
+			p.pos++
 			end := slices.Index(p.src[p.pos:], '}')
 			if end < 0 {
 				return nil, errors.New("unterminated {")
@@ -145,6 +146,18 @@ func (p *regexParser) quantified(r *regex) (*regex, error) {
 		r = q
 	}
 	return r, nil
+}
+
+// counted reports whether a repetition count like {2,3} follows. Other braces
+// stand for themselves, as in the versions of tree-sitter that many grammars
+// were made for.
+func (p *regexParser) counted() bool {
+	if p.src[p.pos] != '{' {
+		return false
+	}
+	end := slices.Index(p.src[p.pos:], '}')
+	return end > 1 && unicode.IsDigit(p.src[p.pos+1]) &&
+		!slices.ContainsFunc(p.src[p.pos+1:p.pos+end], func(r rune) bool { return r != ',' && !unicode.IsDigit(r) })
 }
 
 func (p *regexParser) atom() (*regex, error) {
@@ -178,7 +191,7 @@ func (p *regexParser) atom() (*regex, error) {
 		return classOf(oneChar('\n').negate()), nil
 	case '^', '$':
 		return nil, errors.New("assertions are not supported")
-	case '*', '+', '?', '{':
+	case '*', '+', '?':
 		return nil, errors.New("nothing to repeat")
 	case '\\':
 		set, err := p.escape()
@@ -218,19 +231,49 @@ func (p *regexParser) bracket() (charSet, error) {
 	p.pos++ // [
 	negated := p.accept("^")
 	var set charSet
-	for first := true; ; first = false {
+	for p.more() && p.src[p.pos] == '-' {
+		p.pos++
+		set = set.union(oneChar('-'))
+	}
+	if set == nil && p.accept("]") {
+		set = oneChar(']')
+	}
+	// Operators apply to all that is on either side of them.
+	var left charSet
+	op := ""
+	combine := func() {
+		switch op {
+		case "":
+			left = set
+		case "&&":
+			left = left.minus(set.negate())
+		case "--":
+			left = left.minus(set)
+		case "~~":
+			left = left.minus(set).union(set.minus(left))
+		}
+		set = nil
+	}
+	for {
 		if !p.more() {
 			return nil, errors.New("missing ]")
 		}
-		c := p.src[p.pos]
-		if c == ']' && !first {
-			p.pos++
+		if p.accept("]") {
 			break
 		}
-		if c == '[' {
-			inner, err := p.bracket()
-			if err != nil {
-				return nil, err
+		if two := string(p.src[p.pos:min(p.pos+2, len(p.src))]); two == "&&" || two == "--" || two == "~~" {
+			combine()
+			op = two
+			p.pos += 2
+			continue
+		}
+		if p.src[p.pos] == '[' {
+			inner, ok := p.posix()
+			if !ok {
+				var err error
+				if inner, err = p.bracket(); err != nil {
+					return nil, err
+				}
 			}
 			set = set.union(inner)
 			continue
@@ -239,7 +282,7 @@ func (p *regexParser) bracket() (charSet, error) {
 		if err != nil {
 			return nil, err
 		}
-		if p.pos+1 < len(p.src) && p.src[p.pos] == '-' && p.src[p.pos+1] != ']' {
+		if p.pos+1 < len(p.src) && p.src[p.pos] == '-' && p.src[p.pos+1] != ']' && p.src[p.pos+1] != '-' {
 			p.pos++
 			hi, err := p.classAtom()
 			if err != nil {
@@ -252,10 +295,31 @@ func (p *regexParser) bracket() (charSet, error) {
 		}
 		set = set.union(p.folded(lo))
 	}
+	combine()
 	if negated {
-		set = set.negate()
+		left = left.negate()
 	}
-	return set, nil
+	return left, nil
+}
+
+var posixClasses = map[string]string{
+	"alnum": "0-9A-Za-z", "alpha": "A-Za-z", "ascii": "\x00-\x7f", "blank": "\t ", "cntrl": "\x00-\x1f\x7f", "digit": "0-9",
+	"graph": "!-~", "lower": "a-z", "print": " -~", "punct": "!-/:-@\\[-`{-~", "space": "\t-\r ", "upper": "A-Z", "word": "0-9A-Za-z_",
+	"xdigit": "0-9A-Fa-f",
+}
+
+// posix parses a class like [:alpha:].
+func (p *regexParser) posix() (charSet, bool) {
+	rest := string(p.src[p.pos:min(p.pos+12, len(p.src))])
+	name, _, ok := strings.Cut(strings.TrimPrefix(rest, "[:"), ":]")
+	class := posixClasses[strings.TrimPrefix(name, "^")]
+	if !ok || rest[:2] != "[:" || class == "" {
+		return nil, false
+	}
+	p.pos += len(name) + 4
+	q := &regexParser{src: []rune("[" + strings.Repeat("^", len(name)-len(strings.TrimPrefix(name, "^"))) + class + "]"), fold: p.fold}
+	set, err := q.bracket()
+	return set, err == nil
 }
 
 func (p *regexParser) classAtom() (charSet, error) {
@@ -398,6 +462,16 @@ func property(name string) (charSet, error) {
 		return set, nil
 	case "Alphabetic":
 		return fromTables(unicode.L, unicode.Nl, unicode.Other_Alphabetic), nil
+	case "Emoji":
+		return emoji, nil
+	case "Emoji_Modifier", "EMod":
+		return emojiModifier, nil
+	case "Space":
+		name = "White_Space"
+	case "Lowercase":
+		return fromTables(unicode.Ll, unicode.Other_Lowercase), nil
+	case "Uppercase":
+		return fromTables(unicode.Lu, unicode.Other_Uppercase), nil
 	}
 	for _, group := range []map[string]*unicode.RangeTable{unicode.Categories, unicode.Scripts, unicode.Properties} {
 		if t := group[name]; t != nil {

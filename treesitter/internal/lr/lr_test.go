@@ -70,12 +70,20 @@ func TestQuery(t *testing.T) {
 
 func TestQueryErrors(t *testing.T) {
 	for query, offset := range map[string]int{
-		`(nonsense)`: 1, `(pair nope: (_))`: 6, `(pair`: 5, `[(number)`: 9, `"[`: 2, `((null) (#eq? @x "a"))`: 15,
+		`(pair`: 5, `[(number)`: 9, `"[`: 2, `((null) (#eq? @x "a"))`: 15,
 	} {
 		_, err := lr.NewQuery(jsonlang.Language(), query)
 		if e, ok := err.(*lr.QueryError); !ok || e.Offset != offset {
 			t.Errorf("%s: got %v, want an error at %d", query, err, offset)
 		}
+	}
+	// What the grammar does not have matches nothing.
+	q, err := lr.NewQuery(jsonlang.Language(), `[(nonsense) (null)] @a (pair nope: (_)) @b`)
+	if err != nil || !slices.Equal(q.Unknown, []string{"nonsense", "nope:"}) {
+		t.Errorf("got %v, %v", q, err)
+	}
+	if got := matches(t, jsonlang.Language(), `[(nonsense) (number)] @a (pair nope: (_)) @b (array (nonsense)) @c`, `[1, {"a": 2}]`, 0, 13); !slices.Equal(got, []string{"0 a=1", "0 a=2"}) {
+		t.Errorf("unknown nodes: got %q", got)
 	}
 }
 

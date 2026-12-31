@@ -686,8 +686,8 @@ func entry_deserialize(payload *Scanner, buffer []byte, length uint32) {
 }
 
 var (
-	str0 = []byte("</SCRIPT\x00")
-	str1 = []byte("</STYLE\x00")
+	str0 = []byte("</SCRIPT\x00\xff")
+	str1 = []byte("</STYLE\x00\xff")
 )
 
 type external struct {

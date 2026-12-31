@@ -1,8 +1,10 @@
 #!/bin/sh
 # Regenerates the parser packages under ../grammars and the queries under
-# ../../queries from pinned grammars.
+# ../../queries from pinned grammars, and then those of the languages that come
+# from the Helix editor, which the helix command describes.
 #
-# Needs curl, tar, shasum (or sha256sum), clang and go.
+# Needs curl, tar, shasum (or sha256sum), git, clang and go. HELIX_WORK may name
+# a directory that keeps the repositories of the Helix languages between runs.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -131,3 +133,7 @@ collect_queries cpp             "c:queries/highlights.scm cpp:queries/highlights
 collect_queries markdown        "markdown:tree-sitter-markdown/queries/highlights.scm" "markdown:tree-sitter-markdown/queries/injections.scm" "markdown:LICENSE"
 collect_queries markdown_inline "markdown:tree-sitter-markdown-inline/queries/highlights.scm" "markdown:tree-sitter-markdown-inline/queries/injections.scm" "markdown:LICENSE"
 collect_queries diff            "diff:queries/highlights.scm" "diff:queries/injections.scm" "diff:LICENSE"
+
+# This command reads TOML with the parser generated above.
+(cd "$here" && go build -o "$work/helix" ./helix)
+"$work/helix" -lrgen "$work/lrgen" -clang "${CLANG:-clang}" ${HELIX_WORK:+-work "$HELIX_WORK"} "$here/../.."

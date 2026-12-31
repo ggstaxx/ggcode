@@ -20,6 +20,7 @@ type numbered struct {
 	ids        map[symbol]int
 	publicOf   map[symbol]int
 	aliasNames map[alias]int
+	subtypes   [][]int // the nodes that each supertype stands for, by symbol
 }
 
 type symbolInfo struct {
@@ -172,5 +173,42 @@ func (t *tables) number() *numbered {
 		}
 		n.infos = append(n.infos, out)
 	}
+	n.findSubtypes()
 	return n
+}
+
+// findSubtypes looks up the nodes that can stand where a rule asks for a
+// supertype, which is no node itself.
+func (n *numbered) findSubtypes() {
+	n.subtypes = make([][]int, n.rules)
+	for _, super := range n.g.supertypes {
+		id, ok := n.ids[super]
+		if !ok || !n.symbols[id].supertype {
+			continue
+		}
+		seen := map[symbol]bool{super: true}
+		var out []int
+		var visit func(s symbol)
+		visit = func(s symbol) {
+			for _, p := range n.g.variables[s.index()].productions {
+				for _, step := range p.steps {
+					c, ok := n.ids[step.sym]
+					switch {
+					case step.alias.ok:
+						if a, ok := n.aliasNames[step.alias]; ok {
+							out = append(out, a)
+						}
+					case ok && n.symbols[c].visible:
+						out = append(out, n.symbols[c].public)
+					case step.sym.isNonTerminal() && !seen[step.sym]:
+						seen[step.sym] = true
+						visit(step.sym)
+					}
+				}
+			}
+		}
+		visit(super)
+		slices.Sort(out)
+		n.subtypes[id] = slices.Compact(out)
+	}
 }

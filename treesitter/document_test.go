@@ -66,7 +66,7 @@ func TestSessionUpdates(t *testing.T) {
 						}
 					}
 					got, err := s.Update(ctx, syntax.String(src), nil)
-					want, err2 := e.highlightWithLang(ctx, id, []byte(src), 0, len(src), 0)
+					want, err2 := e.highlightWithLang(ctx, id, src, 0, len(src), 0)
 					if err != nil || err2 != nil {
 						if errors.Is(err2, ErrStepLimit) {
 							break

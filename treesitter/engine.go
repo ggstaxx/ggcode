@@ -76,7 +76,7 @@ type Engine struct {
 	cfg   engineConfig
 	pool  chan *worker
 	done  chan struct{}
-	langs [langCount]*tsLanguage
+	langs [languageCount]*tsLanguage
 
 	mu     sync.Mutex
 	closed bool
@@ -101,8 +101,8 @@ func NewEngine(opts ...Option) *Engine {
 		pool: make(chan *worker, cfg.workers),
 		done: make(chan struct{}),
 	}
-	for i := range langCount {
-		e.langs[i] = &tsLanguage{engine: e, cfg: catalog[i]}
+	for id := range languageCount {
+		e.langs[id] = &tsLanguage{engine: e, id: id}
 	}
 	for range cfg.workers {
 		e.pool <- new(worker)
@@ -161,18 +161,18 @@ func (e *Engine) HighlightContext(ctx context.Context, language, src string, fro
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownLanguage, language)
 	}
-	return e.highlightWithLang(ctx, cfg.ID, []byte(src), from, to, 0)
+	return e.highlightWithLang(ctx, cfg.ID, src, from, to, 0)
 }
 
 type tsLanguage struct {
 	engine *Engine
-	cfg    LanguageConfig
+	id     LanguageID
 }
 
-func (l *tsLanguage) Info() syntax.LanguageInfo { return l.cfg.Info }
+func (l *tsLanguage) Info() syntax.LanguageInfo { return l.id.config().Info }
 
 func (l *tsLanguage) Open() syntax.Session {
-	return &tsSession{engine: l.engine, doc: document{lang: l.cfg.ID}}
+	return &tsSession{engine: l.engine, doc: document{lang: l.id}}
 }
 
 type tsSession struct {
@@ -245,7 +245,7 @@ func (e *Engine) releaseWorker(w *worker) {
 	}
 }
 
-func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src []byte, from, to, depth int) ([]syntax.Span, error) {
+func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src string, from, to, depth int) ([]syntax.Span, error) {
 	if len(src) == 0 {
 		return nil, nil
 	}
@@ -273,13 +273,13 @@ func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src [
 
 	// Recursively highlight injected sub-ranges and overlay them onto outer spans.
 	var inner overlay
-	for _, p := range injectedParts(langID, injs, from, to) {
-		sub, err := e.highlightWithLang(ctx, p.lang, src[p.start:p.end], from-p.start, to-p.start, depth+1)
+	for _, p := range injectedParts(langID, injs, src, from, to) {
+		sub, err := e.highlightWithLang(ctx, p.lang, p.text, p.offset(from), p.offset(to), depth+1)
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 		if err == nil {
-			spans = inner.add(spans, sub, p.start)
+			spans = inner.add(spans, sub, p.pieces)
 		}
 	}
 	return syntax.NormalizeSpans(inner.flush(spans), len(src)), nil

@@ -2,7 +2,7 @@
 // drivers, theme palettes, and ggui.Env integration built on ggcode/syntax.
 //
 // Root ggcode does not import ggcode/treesitter, so applications only link the
-// embedded 18-language tree-sitter grammars when they opt in via
+// embedded tree-sitter grammars when they opt in via
 // treesitter.Registry().
 package ggcode
 

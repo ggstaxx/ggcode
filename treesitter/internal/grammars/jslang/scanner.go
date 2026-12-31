@@ -284,9 +284,9 @@ func entry_scan(payload *struct{}, lexer *lr.Lexer, valid_symbols []bool) bool {
 }
 
 var (
-	str0 = []byte("stanceof\x00")
-	str1 = []byte("<!--\x00")
-	str2 = []byte("-->\x00")
+	str0 = []byte("stanceof\x00\xff")
+	str1 = []byte("<!--\x00\xff")
+	str2 = []byte("-->\x00\xff")
 )
 
 type external struct {

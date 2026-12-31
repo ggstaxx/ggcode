@@ -133,6 +133,10 @@ func (g *gen) local(n *node) {
 	in := n.Inner[0]
 	after := g.postpone(in)
 	defer after()
+	if parens(in).Kind == "StringLiteral" && g.hoist {
+		g.p("%s = %s", d.name, g.element(in, d.t).s)
+		return
+	}
 	if g.hoist {
 		g.choose(in, d.t, d.name+" = %s")
 		return
@@ -140,7 +144,7 @@ func (g *gen) local(n *node) {
 	if parens(in).Kind == "ConditionalOperator" && !simple(in) || strip(in).Kind == "ConditionalOperator" && !simple(in) && !isBool(d.t) {
 		g.p("var %s %s", d.name, d.t)
 		g.choose(in, d.t, d.name+" = %s")
-	} else if v := g.value(in, d.t); isZero(v) && !v.b {
+	} else if v := g.element(in, d.t); isZero(v) && !v.b {
 		g.p("var %s %s", d.name, d.t)
 	} else {
 		g.p("%s := %s", d.name, v.typed(d.t))
@@ -174,6 +178,14 @@ func (g *gen) choose(n *node, t *ctype, format string) {
 }
 
 func (g *gen) ifStmt(n *node) {
+	var unused []*decl
+	walk(n.Inner[0], func(n *node) {
+		if n.Kind == "DeclRefExpr" {
+			if d := g.decls[n.Ref.ID]; !d.used {
+				unused = append(unused, d)
+			}
+		}
+	})
 	c := g.cond(n.Inner[0])
 	if c.c {
 		if c.v != 0 {
@@ -192,6 +204,9 @@ func (g *gen) ifStmt(n *node) {
 		// Only a call of free is left out.
 		g.out.Reset()
 		g.out.WriteString(before)
+		for _, d := range unused {
+			d.used = d.used && d.order > 0
+		}
 	case !n.HasElse:
 		g.p("}")
 	case n.Inner[2].Kind == "IfStmt":
@@ -253,7 +268,7 @@ func (g *gen) simple(n *node) string {
 	var left, right []string
 	for _, p := range slices.Backward(parts) {
 		if len(parts) > 1 {
-			if p.Kind != "UnaryOperator" || p.Opcode != "++" {
+			if p.Kind != "UnaryOperator" || p.Opcode != "++" && p.Opcode != "--" || p.t.root().cursor {
 				fail("comma expression")
 			}
 			x := g.expr(p.Inner[0]).s
@@ -261,7 +276,7 @@ func (g *gen) simple(n *node) string {
 			if isPointer(p.t) {
 				right = append(right, x+"[1:]")
 			} else {
-				right = append(right, x+"+1")
+				right = append(right, x+p.Opcode[:1]+"1")
 			}
 		} else {
 			g.exprStmt(p)
@@ -376,8 +391,8 @@ func (g *gen) exprStmt(n *node) {
 	case "CallExpr":
 		switch callee(n) {
 		case "free":
-			if !pure(n.Inner[1]) {
-				fail("side effects in free")
+			if arg := object(n.Inner[1]); !pure(arg) {
+				g.exprStmt(arg)
 			}
 		case "memset":
 			p, c, size := object(n.Inner[1]), g.expr(n.Inner[2]), g.expr(n.Inner[3])
@@ -501,7 +516,7 @@ func flows(n *node, end func(*node) bool) bool {
 	case "ReturnStmt", "GotoStmt":
 		return true
 	case "CallExpr":
-		return callee(n) == "abort"
+		return callee(n) == "abort" || callee(n) == "exit"
 	case "CompoundStmt":
 		for i, v := range slices.Backward(n.Inner) {
 			if v.Kind != "NullStmt" {

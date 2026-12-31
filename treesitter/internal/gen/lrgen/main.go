@@ -70,7 +70,7 @@ func run(grammar, dir, scanner, clang string) error {
 			return err
 		}
 	} else {
-		code, err := ctogo.Translate(clang, scanner, filepath.Base(dir))
+		code, err := ctogo.Translate(clang, scanner, filepath.Base(dir), name)
 		if err != nil {
 			return err
 		}

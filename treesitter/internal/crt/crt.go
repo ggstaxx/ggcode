@@ -9,6 +9,7 @@ package crt
 
 import (
 	"bytes"
+	"sort"
 	"unsafe"
 )
 
@@ -56,14 +57,71 @@ func (a *Array[T]) Renew(b Array[T]) {
 	a.Size = uint32(copy(a.Contents, b.Contents[:b.Size]))
 }
 
+// Grow is array_grow_by.
+func (a *Array[T]) Grow(n uint32) {
+	a.room(n)
+	clear(a.Contents[a.Size : a.Size+n])
+	a.Size += n
+}
+
+// room makes room for n more elements.
+func (a *Array[T]) room(n uint32) {
+	if a.Size+n > a.Capacity {
+		a.Reserve(max(8, a.Capacity*2, a.Size+n))
+	}
+}
+
+// Extend is array_extend.
+func (a *Array[T]) Extend(n uint32, p []T) {
+	a.room(n)
+	a.Size += uint32(copy(a.Contents[a.Size:], p[:n]))
+}
+
+// ExtendRaw is array_extend with elements in the bytes of p.
+func ExtendRaw[T, S any](a *Array[T], n uint32, p []S) {
+	if n > 0 {
+		a.room(n)
+		Memcpy(a.Contents[a.Size:], p, uint64(n)*uint64(unsafe.Sizeof(*new(T))))
+		a.Size += n
+	}
+}
+
+// Insert is array_insert.
+func (a *Array[T]) Insert(i uint32, v T) {
+	a.room(1)
+	a.Size++
+	copy(a.Contents[i+1:a.Size], a.Contents[i:])
+	a.Contents[i] = v
+}
+
+// Erase is array_erase.
+func (a *Array[T]) Erase(i uint32) {
+	copy(a.Contents[i:], a.Contents[i+1:a.Size])
+	a.Size--
+}
+
 // Init is array_init.
 func (a *Array[T]) Init() { *a = Array[T]{} }
 
-// Realloc is realloc for n elements.
+// Realloc is realloc for n elements. There is one more, because scanners that
+// manage their own arrays may read the element after the last one.
 func Realloc[T any, N integer](p []T, n N) []T {
-	q := make([]T, n)
+	if int(n) < cap(p) {
+		q := p[:n+1]
+		clear(q[min(len(p), int(n)):])
+		return q
+	}
+	q := make([]T, n+1)
 	copy(q, p)
 	return q
+}
+
+// Renew returns a copy of first in the memory of p, which nothing else uses.
+func Renew[T any](p, first []T) []T {
+	if first == nil {
+		return nil // the scanner may check
+	}
+	return append(p[:0], first...)
 }
 
 // Ptr is a pointer into an array that may move back, even to before the
@@ -93,9 +151,25 @@ func (p *Ptr[T]) PostDec() Ptr[T] {
 // Ref returns the pointer p as an array of one element.
 func Ref[T any](p *T) []T { return unsafe.Slice(p, 1) }
 
-// At is the cast (T *)p. T must not contain pointers.
-func At[T integer](p []byte) *T {
-	return (*T)(unsafe.Pointer(unsafe.SliceData(p[:unsafe.Sizeof(T(0))])))
+// At is the cast (T *)p. T must not contain pointers. What p lacks is zero.
+func At[T any](p []byte) *T {
+	if n := int(unsafe.Sizeof(*new(T))); len(p) < n {
+		p = append(make([]byte, 0, n), p...)[:n]
+	}
+	return (*T)(unsafe.Pointer(unsafe.SliceData(p[:unsafe.Sizeof(*new(T))])))
+}
+
+// Next is p++ for a pointer into an array.
+func Next[T any](p *[]T) []T {
+	q := *p
+	*p = q[1:]
+	return q
+}
+
+// Skip is ++p.
+func Skip[T any](p *[]T) []T {
+	*p = (*p)[1:]
+	return *p
 }
 
 // view returns the first n bytes of p, whose type must not contain pointers.
@@ -143,10 +217,52 @@ func cstring(s []byte) []byte {
 // Strcmp is strcmp.
 func Strcmp(a, b []byte) int32 { return int32(bytes.Compare(cstring(a), cstring(b))) }
 
+// Strncmp is strncmp.
+func Strncmp[N integer](a, b []byte, n N) int32 {
+	a, b = cstring(a), cstring(b)
+	return int32(bytes.Compare(a[:min(uint64(n), uint64(len(a)))], b[:min(uint64(n), uint64(len(b)))]))
+}
+
+// Strnlen is strnlen.
+func Strnlen[N integer](s []byte, n N) uint64 { return min(uint64(n), Strlen(s)) }
+
+// Strcat is strcat.
+func Strcat(dst, src []byte) []byte {
+	n := len(cstring(dst))
+	dst[n+copy(dst[n:], cstring(src))] = 0
+	return dst
+}
+
+// Strchr is strchr.
+func Strchr(s []byte, c int32) []byte {
+	if byte(c) == 0 {
+		return s[len(cstring(s)):]
+	}
+	return Memchr(cstring(s)[:len(cstring(s)):cap(s)], c, len(cstring(s)))
+}
+
+// Memchr is memchr.
+func Memchr[N integer](s []byte, c int32, n N) []byte {
+	if i := bytes.IndexByte(s[:n], byte(c)); i >= 0 {
+		return s[i:cap(s)]
+	}
+	return nil
+}
+
 // Strncpy is strncpy.
 func Strncpy[N integer](dst, src []byte, n N) {
 	dst = dst[:n]
 	clear(dst[copy(dst, cstring(src)):])
+}
+
+// Bsearch is bsearch in the first n elements of p. It returns what starts at
+// the element found.
+func Bsearch[K, T any, N integer](key *K, p []T, n N, order func(*K, *T) int32) []T {
+	i, ok := sort.Find(int(n), func(i int) int { return int(order(key, &p[i])) })
+	if !ok {
+		return nil
+	}
+	return p[i:]
 }
 
 // Same is the comparison a == b of pointers into one array.

@@ -2,6 +2,7 @@ package ctogo
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -169,12 +170,17 @@ func (g *gen) expr(n *node) expr {
 	case "UnaryExprOrTypeTraitExpr":
 		var t *ctype
 		if n.ArgType != nil {
-			t = g.parseType(n.ArgType.QualType)
+			if t = new(ctype); !strings.Contains(n.ArgType.QualType, "(unnamed") {
+				t = g.parseType(n.ArgType.QualType)
+			}
 		} else {
 			t = n.Inner[0].t
 		}
 		if n.Name != "sizeof" {
 			fail("%s", n.Name)
+		}
+		if t.root().kind == void && strings.Contains(n.ArgType.QualType, "(unnamed") {
+			return literal(16, n.t) // sizeof(Array(T))
 		}
 		size, _ := t.size()
 		return literal(int64(size), n.t)
@@ -275,7 +281,7 @@ func (g *gen) cast(n *node) expr {
 		if n.t.root() == in.t.root() {
 			return e
 		}
-		if n.t.root().slice || n.t.root().elem.root().kind != integer || in.t.root().elem.String() != "byte" {
+		if k := n.t.root().elem.root().kind; n.t.root().slice || k != integer && k != structure || in.t.root().elem.String() != "byte" {
 			fail("cast from %s to %s", in.t, n.t)
 		}
 		return expr{s: "crt.At[" + n.t.root().elem.String() + "](" + e.s + ")", prec: primary, t: n.t}
@@ -300,6 +306,9 @@ func (g *gen) unary(n *node) expr {
 		if in.Kind == "UnaryOperator" && in.Opcode == "*" {
 			return g.expr(in.Inner[0])
 		}
+		if in.t.root().kind == function {
+			return g.expr(in)
+		}
 		if !n.t.root().slice {
 			e.s = "&" + g.expr(in).at(primary)
 			return e
@@ -316,6 +325,9 @@ func (g *gen) unary(n *node) expr {
 			return g.expr(p.Inner[0])
 		}
 		p := g.expr(in)
+		if n.t.root().kind == function {
+			return p
+		}
 		if in.t.root().cursor {
 			e.s = "*" + p.at(primary) + ".At()"
 		} else if in.t.root().slice {
@@ -350,6 +362,13 @@ func (g *gen) unary(n *node) expr {
 		if n.t.root().cursor && n.Postfix {
 			return expr{s: x.at(primary) + map[string]string{"++": ".PostInc()", "--": ".PostDec()"}[n.Opcode], prec: primary, t: n.t}
 		}
+		if n.t.root().slice && !n.t.root().cursor && n.Opcode == "++" {
+			name := "crt.Next(&"
+			if !n.Postfix {
+				name = "crt.Skip(&"
+			}
+			return expr{s: name + x.at(primary) + ")", prec: primary, t: n.t}
+		}
 		if n.t.root().kind != integer {
 			fail("value of %s on %s", n.Opcode, n.t)
 		}
@@ -378,7 +397,11 @@ func (g *gen) binary(n *node) expr {
 		return expr{s: "crt.Assign(&" + g.expr(a).at(primary) + ", " + g.value(b, a.t).typed(a.t) + ")", prec: primary, t: n.t,
 			b: a.t.root().kind == boolean}
 	case "&&", "||":
-		return expr{s: g.cond(a).at(prec) + " " + op + " " + g.cond(b).at(prec+1), prec: prec, t: n.t, b: true}
+		x, y := g.cond(a).at(prec), g.cond(b).at(prec+1)
+		if pure(b) && !strings.Contains(x, "(") && slices.Contains(strings.Split(x, " "+op+" "), y) {
+			return expr{s: x, prec: prec, t: n.t, b: true} // go vet rejects x || x
+		}
+		return expr{s: x + " " + op + " " + y, prec: prec, t: n.t, b: true}
 	case "==", "!=", "<", "<=", ">", ">=":
 		x, y := g.expr(a), g.expr(b)
 		e := expr{prec: prec, t: n.t, b: true}
@@ -597,6 +620,9 @@ func (g *gen) composite(n *node, t *ctype) expr {
 		for i, c := range n.Inner {
 			f := r.rec.fields[i]
 			if v := g.element(c, f.t); !isZero(v) && c.Kind != "ImplicitValueInitExpr" {
+				if r.rec.embeds && i < 3 {
+					fail("literal of an array with contents")
+				}
 				b.WriteString(f.name + ": " + v.s + ", ")
 			}
 		}
@@ -611,7 +637,11 @@ func (g *gen) composite(n *node, t *ctype) expr {
 				b.WriteString("\n")
 			}
 			// The type of an element is implied.
-			b.WriteString(strings.TrimPrefix(g.element(c, r.elem).s, r.elem.String()) + ",")
+			s := g.element(c, r.elem).s
+			if t := r.elem.String(); strings.HasPrefix(s, t+"{") {
+				s = s[len(t):]
+			}
+			b.WriteString(s + ",")
 		}
 		if lines {
 			b.WriteString("\n")
@@ -666,6 +696,9 @@ func (g *gen) receiver(n *node) string {
 // memory returns an argument of a function on raw memory.
 func (g *gen) memory(n *node) string {
 	n = object(n)
+	if n.Kind == "UnaryOperator" && n.Opcode == "&" && n.Inner[0].t.root().kind == array {
+		return g.expr(n.Inner[0]).at(primary) + "[:]"
+	}
 	if e := g.expr(n); n.t.root().slice {
 		return e.s
 	} else {
@@ -675,6 +708,20 @@ func (g *gen) memory(n *node) string {
 
 var wctype = map[string]string{
 	"iswspace": "crt.IsSpace", "iswalpha": "crt.IsAlpha", "iswdigit": "crt.IsDigit", "isdigit": "crt.IsDigit", "iswalnum": "crt.IsAlnum",
+	"iswblank": "crt.IsBlank", "iswcntrl": "crt.IsCntrl", "iswlower": "crt.IsLower", "iswpunct": "crt.IsPunct", "iswupper": "crt.IsUpper",
+	"iswxdigit": "crt.IsXDigit", "isblank": "crt.IsBlank", "isxdigit": "crt.IsXDigit",
+	"isalnum": "crt.ASCII(crt.IsAlnum, ", "isalpha": "crt.ASCII(crt.IsAlpha, ", "islower": "crt.ASCII(crt.IsLower, ",
+	"ispunct": "crt.ASCII(crt.IsPunct, ", "isspace": "crt.ASCII(crt.IsSpace, ", "isupper": "crt.ASCII(crt.IsUpper, ",
+}
+
+// bytewise are functions on raw memory. A letter tells how to pass each
+// argument: m for memory, i for int, u for size_t.
+var bytewise = map[string]struct{ name, args string }{
+	"memcpy": {"crt.Memcpy", "mmu"}, "memmove": {"crt.Memcpy", "mmu"}, "memset": {"crt.Memset", "miu"},
+	"memcmp": {"crt.Memcmp", "mmu"}, "memchr": {"crt.Memchr", "miu"},
+	"strlen": {"crt.Strlen", "m"}, "strnlen": {"crt.Strnlen", "mu"}, "strcmp": {"crt.Strcmp", "mm"},
+	"strncmp": {"crt.Strncmp", "mmu"}, "strncpy": {"crt.Strncpy", "mmu"}, "strcat": {"crt.Strcat", "mm"},
+	"strchr": {"crt.Strchr", "mi"},
 }
 
 func (g *gen) call(n *node) expr {
@@ -686,16 +733,42 @@ func (g *gen) call(n *node) expr {
 		}
 		args = args[1:]
 	}
-	switch name {
-	case "iswspace", "iswalpha", "iswdigit", "iswalnum", "isdigit":
+	if f := wctype[name]; f != "" {
 		a := args[0]
 		if a.CastKind == "IntegralCast" && a.Inner[0].t.root().kind == integer && a.Inner[0].t.root().bits == 32 {
 			a = a.Inner[0]
 		}
-		e.s, e.b = wctype[name]+"("+g.value(a, i32).s+")", true
+		if !strings.HasSuffix(f, " ") {
+			f += "("
+		}
+		e.s, e.b = f+g.value(a, i32).s+")", true
 		return e
-	case "abort":
-		e.s = `panic("abort")`
+	}
+	if f, ok := bytewise[name]; ok {
+		list := make([]string, len(args))
+		for i, a := range args {
+			switch f.args[i] {
+			case 'm':
+				list[i] = g.memory(a)
+			case 'i':
+				list[i] = g.value(a, i32).s
+			case 'u':
+				list[i] = g.value(a, u64).s
+			}
+		}
+		e.s = f.name + "(" + strings.Join(list, ", ") + ")"
+		return e
+	}
+	switch name {
+	case "bsearch":
+		// The elements that the arguments count and measure are those of the array.
+		e.s = "crt.Bsearch(" + g.expr(object(args[0])).s + ", " + g.memory(args[1]) + ", " + g.value(args[2], u64).s + ", " + g.expr(args[4]).s + ")"
+		return e
+	case "abort", "exit":
+		e.s = `panic("` + name + `")`
+		return e
+	case "toupper", "tolower":
+		e.s = "int32(crt.To" + map[string]string{"toupper": "Upper", "tolower": "Lower"}[name] + "(uint32(" + g.value(args[0], i32).s + ")))"
 		return e
 	case "towupper":
 		e.s = "crt.ToUpper(" + g.value(args[0], u32).s + ")"
@@ -726,22 +799,6 @@ func (g *gen) call(n *node) expr {
 			e.s = "make(" + n.t.String() + ", " + count.s + ")"
 		}
 		return e
-	case "memcpy", "memmove", "memcmp":
-		e.s = map[string]string{"memcpy": "crt.Memcpy", "memmove": "crt.Memcpy", "memcmp": "crt.Memcmp"}[name] +
-			"(" + g.memory(args[0]) + ", " + g.memory(args[1]) + ", " + g.value(args[2], u64).s + ")"
-		return e
-	case "memset":
-		e.s = "crt.Memset(" + g.memory(args[0]) + ", " + g.value(args[1], i32).s + ", " + g.value(args[2], u64).s + ")"
-		return e
-	case "strlen":
-		e.s = "crt.Strlen(" + g.memory(args[0]) + ")"
-		return e
-	case "strcmp":
-		e.s = "crt.Strcmp(" + g.memory(args[0]) + ", " + g.memory(args[1]) + ")"
-		return e
-	case "strncpy":
-		e.s = "crt.Strncpy(" + g.memory(args[0]) + ", " + g.memory(args[1]) + ", " + g.value(args[2], u64).s + ")"
-		return e
 	case "array_init_":
 		e.s = g.receiver(args[0]) + ".Init()"
 		return e
@@ -751,12 +808,26 @@ func (g *gen) call(n *node) expr {
 	case "array_reserve_":
 		e.s = g.receiver(args[0]) + ".Reserve(" + g.value(args[1], u32).s + ")"
 		return e
-	case "array_push_":
-		v := args[1]
+	case "array_grow_by_", "array_erase_":
+		e.s = g.receiver(args[0]) + map[string]string{"array_grow_by_": ".Grow(", "array_erase_": ".Erase("}[name] + g.value(args[1], u32).s + ")"
+		return e
+	case "array_extend_":
+		if t, p := arrayElem(object(args[0])), object(args[2]).t.root().elem; t.root() != p.root() && t.String() != p.String() {
+			e.s = "crt.ExtendRaw(&" + g.receiver(args[0]) + ", " + g.value(args[1], u32).s + ", " + g.memory(args[2]) + ")"
+			return e
+		}
+		e.s = g.receiver(args[0]) + ".Extend(" + g.value(args[1], u32).s + ", " + g.memory(args[2]) + ")"
+		return e
+	case "array_push_", "array_insert_":
+		v := args[len(args)-1]
 		if v.Kind == "ImplicitCastExpr" && v.CastKind == "IntegralCast" {
 			v = v.Inner[0] // promotion of a variadic argument
 		}
-		e.s = g.receiver(args[0]) + ".Push(" + g.value(v, arrayElem(object(args[0]))).s + ")"
+		e.s = g.receiver(args[0]) + ".Push("
+		if name == "array_insert_" {
+			e.s = g.receiver(args[0]) + ".Insert(" + g.value(args[1], u32).s + ", "
+		}
+		e.s += g.value(v, arrayElem(object(args[0]))).s + ")"
 		return e
 	}
 	t := n.Inner[0].t.root()
@@ -767,6 +838,7 @@ func (g *gen) call(n *node) expr {
 	if len(params) > len(args) {
 		params = params[len(params)-len(args):] // without the lexer
 	}
+	args = args[:len(params)] // without those of a variadic debugging function
 	list := make([]string, len(args))
 	for i, a := range args {
 		list[i] = g.value(a, params[i]).s

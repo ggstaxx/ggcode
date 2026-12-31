@@ -59,10 +59,13 @@ func (n *numbered) encode() ([]byte, error) {
 	w := &writer{}
 	w.string(n.name)
 	w.int(len(n.symbols))
-	for _, s := range n.symbols {
+	for i, s := range n.symbols {
 		w.string(strings.TrimRight(s.name, "\x00"))
 		w.int(b2i(s.visible) | b2i(s.named)<<1 | b2i(s.supertype)<<2)
 		w.int(s.public)
+		if s.supertype {
+			w.ints(n.subtypes[i])
+		}
 	}
 	w.int(len(n.fields))
 	for _, f := range n.fields {
@@ -300,8 +303,8 @@ func (n *numbered) encodeLexers(w *writer) error {
 		}
 		class[k] = id
 	}
-	if len(first) > 256 {
-		return fmt.Errorf("%d character classes exceed the limit of 256", len(first))
+	if len(first) >= 1<<16 {
+		return fmt.Errorf("%d character classes exceed the limit of %d", len(first), 1<<16-1)
 	}
 	w.int(len(first))
 	w.int(class[len(class)-1])

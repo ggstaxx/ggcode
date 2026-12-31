@@ -1,6 +1,9 @@
 package lr
 
-import "unicode/utf8"
+import (
+	"errors"
+	"unicode/utf8"
+)
 
 // span is a distance in the source. Rows count newlines; the parser only
 // needs them to weigh errors.
@@ -36,6 +39,7 @@ type Lexer struct {
 	start  span
 	end    span
 	marked bool
+	stuck  int // how often a scanner advanced at the end of the text
 	width  uint32
 	read   uint32 // end of the text looked at
 	column bool   // Column was called
@@ -74,6 +78,12 @@ func (l *Lexer) Advance(skip bool) {
 	if l.Lookahead == '\n' {
 		l.pos.rows++
 	}
+	if l.width == 0 {
+		// Some scanners look for the end of a line that has none.
+		if l.stuck++; l.stuck > maxStuck {
+			panic(errStuck)
+		}
+	}
 	l.pos.bytes += l.width
 	if skip {
 		l.start = l.pos
@@ -101,11 +111,16 @@ func (l *Lexer) Column() uint32 {
 	return n
 }
 
+// maxStuck is how often a scanner may advance at the end of the text.
+const maxStuck = 1000
+
+var errStuck = errors.New("lr: the scanner does not stop")
+
 func (l *Lexer) begin() {
 	if l.pos.bytes == 0 && len(l.text) >= 3 && l.text[:3] == "\ufeff" {
 		l.pos.bytes = 3
 	}
-	l.start, l.marked, l.Token = l.pos, false, 0
+	l.start, l.marked, l.Token, l.stuck = l.pos, false, 0, 0
 }
 
 func (l *Lexer) finish() {
@@ -136,7 +151,7 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 			continue
 		}
 		c := text[pos.bytes]
-		var class uint8
+		var class uint16
 		width := uint32(1)
 		if c < utf8.RuneSelf {
 			class = lang.ascii[c]

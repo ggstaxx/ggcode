@@ -174,6 +174,8 @@ func (s *external) Append(b []byte) []byte {
 
 func (s *external) Restore(state []byte) {
 	p := s.payload
+	a0 := p.start_tag
 	*p = s.first
+	p.start_tag = crt.Renew(a0, s.first.start_tag)
 	entry_deserialize(s.payload, state, uint32(len(state)))
 }

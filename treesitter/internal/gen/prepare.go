@@ -230,10 +230,16 @@ func (l *lowering) extractTokens() error {
 	replaced := map[int]int{}
 	renumbered := make([]symbol, len(l.variables))
 	var kept []variable
+	external := map[symbol]bool{}
+	for _, e := range l.externals {
+		if e.rule.kind == ruleSymbol {
+			external[e.rule.sym] = true
+		}
+	}
 	for i, v := range l.variables {
 		if v.rule.kind == ruleSymbol && v.rule.sym.isTerminal() && i > 0 {
 			t := v.rule.sym.index()
-			if l.tokenUses[t] == 1 && (l.tokens[t].kind == varAuxiliary || v.kind != varHidden) {
+			if l.tokenUses[t] == 1 && (l.tokens[t].kind == varAuxiliary || v.kind != varHidden || external[nonTerminal(i)]) {
 				l.tokens[t].kind, l.tokens[t].name = v.kind, v.name
 				replaced[i] = t
 				renumbered[i] = terminal(t)

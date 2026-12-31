@@ -2,6 +2,7 @@ package lr
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 )
@@ -10,12 +11,15 @@ import (
 // one language. It is immutable and safe for concurrent use.
 //
 // Supported are nodes, anonymous nodes, wildcards, fields, negated fields,
-// alternations, groups, quantifiers, anchors, captures and predicates.
-// Supertype and MISSING patterns are not.
+// alternations, groups, quantifiers, anchors, captures, predicates and
+// supertypes. MISSING patterns are not.
 type Query struct {
 	// Captures lists the capture names without the leading @.
 	Captures []string
 	Patterns []Pattern
+	// Unknown lists the node types and fields that the language does not have.
+	// What asks for them never matches.
+	Unknown []string
 
 	bySymbol [][]uint16 // patterns by symbol of their first node
 	onError  []uint16   // patterns that start with an error node
@@ -51,11 +55,14 @@ const (
 	matchNamed
 	matchGroup
 	matchOneOf
+	matchSubtype
+	matchNothing
 )
 
 type element struct {
 	kind     elementKind
 	sym      uint16
+	syms     []uint16 // for matchSubtype
 	field    uint16
 	anchored bool // no named sibling may be skipped before it
 	optional bool
@@ -153,7 +160,7 @@ func (p *queryParser) word() string {
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-			strings.IndexByte("_-.?!", c) >= 0 || c >= 0x80 {
+			strings.IndexByte("_-.", c) >= 0 || c >= 0x80 {
 			p.pos++
 			continue
 		}
@@ -196,35 +203,42 @@ func (p *queryParser) string() string {
 	return ""
 }
 
-// symbol looks up a node type whose name was read from offset at.
-func (p *queryParser) symbol(name string, named bool, at int) uint16 {
+// symbol makes e match a node type.
+func (p *queryParser) symbol(e *element, name string, named bool) {
 	if named && name == "ERROR" {
-		return symError
+		e.sym = symError
+		return
 	}
 	for i := range p.lang.symbols {
 		s := &p.lang.symbols[i]
-		if s.name == name && s.named == named {
-			if s.supertype {
-				p.fail("supertype %q is not supported", name)
-			}
-			if s.visible {
-				return s.public
-			}
+		if s.name != name || s.named != named {
+			continue
+		}
+		if s.supertype {
+			e.kind, e.syms = matchSubtype, s.subtypes
+			return
+		}
+		if s.visible {
+			e.sym = s.public
+			return
 		}
 	}
-	p.pos = at
-	p.fail("unknown node type %q", name)
-	return 0
+	e.kind = matchNothing
+	p.q.Unknown = append(p.q.Unknown, name)
 }
 
-func (p *queryParser) field(name string, at int) uint16 {
+// field returns the number of a field, or noField.
+func (p *queryParser) field(name string) uint16 {
 	i := slices.Index(p.lang.fields, name)
 	if i < 0 {
-		p.pos = at
-		p.fail("unknown field %q", name)
+		p.q.Unknown = append(p.q.Unknown, name+":")
+		return noField
 	}
 	return uint16(i + 1)
 }
+
+// noField is a field that no node has.
+const noField = math.MaxUint16
 
 func (p *queryParser) capture() uint16 {
 	name := p.word()
@@ -239,16 +253,18 @@ func (p *queryParser) capture() uint16 {
 // element parses one pattern with its field, quantifier and captures.
 func (p *queryParser) element(field uint16, anchored bool) element {
 	e := element{field: field, anchored: anchored}
-	at := p.pos
 	switch c := p.peek(); {
 	case c == '"':
-		e.sym = p.symbol(p.string(), false, at)
+		p.symbol(&e, p.string(), false)
 	case c == '[':
 		p.pos++
 		e.kind = matchOneOf
 		for p.space(); !p.accept(']'); p.space() {
 			if p.pos == len(p.src) {
 				p.fail("missing ]")
+			}
+			if p.predicate() {
+				continue
 			}
 			e.seq = append(e.seq, p.element(field, anchored))
 		}
@@ -265,12 +281,15 @@ func (p *queryParser) element(field uint16, anchored bool) element {
 			if p.peek() == ':' { // a group that starts with a field
 				p.pos = at
 				e.kind = matchGroup
-			} else if p.peek() == '/' || name == "MISSING" {
+			} else if name == "MISSING" {
 				p.fail("unsupported pattern")
+			} else if p.accept('/') {
+				// Below a supertype, only this node.
+				p.symbol(&e, p.word(), true)
 			} else if name == "_" {
 				e.kind = matchNamed
 			} else {
-				e.sym = p.symbol(name, true, at)
+				p.symbol(&e, name, true)
 			}
 		}
 		p.children(&e)
@@ -285,7 +304,7 @@ func (p *queryParser) element(field uint16, anchored bool) element {
 			p.fail("unexpected %q", name)
 		}
 		p.space()
-		return p.element(p.field(name, at), anchored)
+		return p.element(p.field(name), anchored)
 	}
 	for {
 		p.space()
@@ -335,17 +354,11 @@ func (p *queryParser) children(e *element) {
 			anchored = true
 		case '!':
 			p.pos++
-			at := p.pos
-			e.without = append(e.without, p.field(p.word(), at))
+			e.without = append(e.without, p.field(p.word()))
 		case '(':
-			at := p.pos
-			p.pos++
-			p.space()
-			if p.accept('#') {
-				p.predicate()
+			if p.predicate() {
 				continue
 			}
-			p.pos = at
 			fallthrough
 		default:
 			e.seq = append(e.seq, p.element(0, anchored))
@@ -354,8 +367,22 @@ func (p *queryParser) children(e *element) {
 	}
 }
 
-func (p *queryParser) predicate() {
-	args := []PredicateArg{{-1, p.word()}}
+// predicate parses a (#name? ...) form if there is one.
+func (p *queryParser) predicate() bool {
+	at := p.pos
+	if p.accept('(') {
+		p.space()
+	}
+	if !p.accept('#') {
+		p.pos = at
+		return false
+	}
+	name := p.word()
+	if c := p.peek(); c == '?' || c == '!' {
+		p.pos++
+		name += string(c)
+	}
+	args := []PredicateArg{{-1, name}}
 	for {
 		p.space()
 		switch p.peek() {
@@ -364,7 +391,7 @@ func (p *queryParser) predicate() {
 		case ')':
 			p.pos++
 			p.pat.Predicates = append(p.pat.Predicates, args)
-			return
+			return true
 		case '@':
 			p.pos++
 			at := p.pos
@@ -397,6 +424,9 @@ func (q *Query) index(l *Language) {
 				switch e := &seq[i]; e.kind {
 				case matchSymbol:
 					syms = append(syms, e.sym)
+				case matchSubtype:
+					syms = append(syms, e.syms...)
+				case matchNothing:
 				case matchGroup:
 					first(e.seq)
 				case matchOneOf:
@@ -638,6 +668,12 @@ func (m *Matcher) accepts(e *element, i uint32, n *Node) bool {
 		if n.Symbol != e.sym {
 			return false
 		}
+	case matchSubtype:
+		if !slices.Contains(e.syms, n.Symbol) {
+			return false
+		}
+	case matchNothing:
+		return false
 	case matchNamed:
 		if n.Flags&Named == 0 || n.Symbol == symError {
 			return false

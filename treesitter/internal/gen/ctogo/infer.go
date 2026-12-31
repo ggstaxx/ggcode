@@ -79,8 +79,9 @@ func (g *gen) tag(n *node) {
 				g.fields[f.ID] = d
 			}
 		}
-		if f := r.fields; n.Name == "" && len(f) == 3 && f[0].name == "contents" && f[1].name == "size" && f[2].name == "capacity" {
-			r.array = true
+		if f := r.fields; len(f) >= 3 && f[0].name == "contents" && f[1].name == "size" && f[2].name == "capacity" {
+			r.array = n.Name == "" && len(f) == 3
+			r.embeds = !r.array
 			f[0].name, f[1].name, f[2].name = "Contents", "Size", "Capacity"
 			f[0].t.slice = true
 		}
@@ -153,7 +154,9 @@ func (g *gen) global(n *node) {
 			g.init(n.Inner[0], d.t)
 		}
 	case "FunctionDecl":
-		g.function(n)
+		if n.Name != "bsearch" || g.funcs[n.Name] == nil { // some scanners bring their own
+			g.function(n)
+		}
 	case "EmptyDecl", "StaticAssertDecl":
 	default:
 		fail("%s", n.Kind)
@@ -166,7 +169,7 @@ func (g *gen) function(n *node) {
 	for _, p := range n.Inner {
 		switch p.Kind {
 		case "ParmVarDecl":
-			v := &decl{name: goName(p.Name), t: g.typeOf(p), node: p}
+			v := &decl{name: g.localName(p.Name), t: g.typeOf(p), node: p}
 			g.decls[p.ID] = v
 			d.params = append(d.params, v)
 			d.t.params = append(d.t.params, v.t)
@@ -205,7 +208,7 @@ func (g *gen) inferStmt(n *node) {
 		for _, c := range n.Inner {
 			switch c.Kind {
 			case "VarDecl":
-				d := &decl{name: goName(c.Name), t: g.typeOf(c), node: c}
+				d := &decl{name: g.localName(c.Name), t: g.typeOf(c), node: c}
 				if c.Name == "" || d.t.kind == function {
 					fail("declaration of %s", c.Name)
 				}
@@ -408,8 +411,24 @@ func (g *gen) inferCall(n *node) *ctype {
 			indexed(p)
 		}
 		return p
-	case "array_push_":
-		if t, v := arrayElem(object(n.Inner[1])), n.Inner[2]; t.root().kind == structure || isPointer(t) {
+	case "strchr", "memchr":
+		if t := object(n.Inner[1]).t; t.root().elem.root().kind != array {
+			return t
+		}
+		return g.typeOf(n)
+	case "bsearch":
+		return indexed(object(n.Inner[2]).t)
+	case "array_extend_":
+		t := object(n.Inner[3]).t.root().elem
+		if t.root().kind == array {
+			t = t.root().elem
+		}
+		if u := arrayElem(object(n.Inner[1])); u.root().kind == t.root().kind && t.root().kind != integer {
+			unify(u, t)
+		}
+		return new(ctype)
+	case "array_push_", "array_insert_":
+		if t, v := arrayElem(object(n.Inner[1])), n.Inner[len(n.Inner)-1]; t.root().kind == structure || isPointer(t) {
 			unify(t, g.typ(v))
 		}
 		return new(ctype)
@@ -434,13 +453,14 @@ func (g *gen) inferCall(n *node) *ctype {
 // raw are functions that take pointers to anything.
 var raw = map[string]bool{
 	"memcpy": true, "memmove": true, "memset": true, "memcmp": true, "strlen": true, "strcmp": true, "strncpy": true,
-	"realloc": true, "free": true,
+	"strncmp": true, "strnlen": true, "strcat": true, "strchr": true, "memchr": true, "realloc": true, "free": true, "bsearch": true,
 	"array_init_": true, "array_delete_": true, "array_reserve_": true, "array_push_": true,
+	"array_grow_by_": true, "array_erase_": true, "array_insert_": true, "array_extend_": true,
 }
 
 func arrayElem(n *node) *ctype {
 	t := n.t.root().elem.root()
-	if t.kind != structure || !t.rec.array {
+	if t.kind != structure || !t.rec.array && !t.rec.embeds {
 		fail("array function on %s", t)
 	}
 	return t.rec.fields[0].t.root().elem

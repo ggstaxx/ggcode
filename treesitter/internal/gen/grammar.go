@@ -352,27 +352,16 @@ func (g *inputGrammar) dropUnused() {
 	g.variables = slices.DeleteFunc(g.variables, func(v variable) bool { return !used[v.name] })
 }
 
-// validate rejects undeclared or contradictory named precedences, and rules
-// that can derive themselves without consuming anything.
+// validate rejects undeclared named precedences and rules that can derive
+// themselves without consuming anything. If two orderings contradict each other,
+// the first counts.
 func (g *inputGrammar) validate() error {
 	declared := map[string]bool{}
-	type pair struct{ a, b precedenceEntry }
-	before := map[pair]bool{}
 	for _, list := range g.orderings {
-		for i, a := range list {
-			if !a.symbol {
-				declared[a.name] = true
+		for _, e := range list {
+			if !e.symbol {
+				declared[e.name] = true
 			}
-			for _, b := range list[i+1:] {
-				if a != b {
-					before[pair{a, b}] = true
-				}
-			}
-		}
-	}
-	for p := range before {
-		if before[pair{p.b, p.a}] {
-			return fmt.Errorf("conflicting orderings for precedences %s and %s", p.a.name, p.b.name)
 		}
 	}
 	var check func(name string, r *rule) error

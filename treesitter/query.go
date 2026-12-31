@@ -1,11 +1,10 @@
 package treesitter
 
 import (
-	"bytes"
-	"slices"
 	"strings"
 
 	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
 	"github.com/ironpark/ggrep/regexp"
 )
 
@@ -13,6 +12,11 @@ type compiledQuery struct {
 	names    []string
 	tokens   []syntax.Token
 	patterns []patternInfo
+
+	// Helix leaves the text of all child nodes out of an injection, unless
+	// the query says otherwise. The queries of the other languages are made
+	// for editors that only leave out named ones.
+	helix bool
 }
 
 type patternInfo struct {
@@ -52,11 +56,19 @@ type rawCapture struct {
 	root       uint32 // node of the tree where the match starts
 }
 
+// injectionRange is a node whose text is in another language.
 type injectionRange struct {
-	language   string
+	language   string // as the query or the text calls it
+	lang       LanguageID
+	known      bool // whether there is such a language
+	combined   bool // with the others of the same pattern and language
+	pattern    int32
 	start, end int
-	root       uint32 // as in rawCapture
+	holes      []textRange // relative to start; not part of it
+	root       uint32      // as in rawCapture
 }
+
+type textRange struct{ start, end int }
 
 func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
 	if len(args) == 0 || args[0].capture {
@@ -155,31 +167,42 @@ func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) [
 }
 
 // appendInjections appends the ranges that a match of an injection query
-// marks as being in another language.
-func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, root uint32, caps []rawCapture, src []byte) []injectionRange {
-	contentIdx := slices.Index(q.names, "injection.content")
-	if contentIdx < 0 {
+// marks as being in another language. nodes has the nodes of caps.
+func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, root uint32, caps []rawCapture, nodes []lr.Capture, tree *lr.Tree, src string) []injectionRange {
+	props := q.patterns[pattern].props
+	spec := syntax.DocumentSpec{Language: props["injection.language"]}
+	for _, c := range caps {
+		if spec.Language != "" {
+			break
+		}
+		switch text := captureText(src, c); q.names[c.index] {
+		case "injection.language":
+			spec.Language = strings.TrimSpace(text)
+		case "injection.shebang":
+			spec.FirstLine = text
+		}
+	}
+	if spec == (syntax.DocumentSpec{}) {
 		return out
 	}
-	lang := ""
-	if pattern < len(q.patterns) {
-		lang = q.patterns[pattern].props["injection.language"]
-	}
-	if langIdx := slices.Index(q.names, "injection.language"); lang == "" && langIdx >= 0 {
-		for _, c := range caps {
-			if int(c.index) == langIdx {
-				lang = strings.TrimSpace(string(captureBytes(src, c)))
-				break
+	cfg, known := Lookup(spec)
+	_, combined := props["injection.combined"]
+	_, all := props["injection.include-children"]
+	_, unnamed := props["injection.include-unnamed-children"]
+	for i, c := range caps {
+		if q.names[c.index] != "injection.content" || c.end <= c.start || c.end > len(src) {
+			continue
+		}
+		r := injectionRange{language: spec.Language, lang: cfg.ID, known: known, combined: combined, pattern: int32(pattern), start: c.start, end: c.end, root: root}
+		if !all {
+			n := nodes[i].Node
+			for k := n + 1; k < tree.Nodes[n].Next; k = tree.Nodes[k].Next {
+				if c := &tree.Nodes[k]; c.End > c.Start && (q.helix && !unnamed || c.Flags&lr.Named != 0) {
+					r.holes = append(r.holes, textRange{int(c.Start) - r.start, int(c.End) - r.start})
+				}
 			}
 		}
-	}
-	if lang == "" {
-		return out
-	}
-	for _, c := range caps {
-		if int(c.index) == contentIdx && c.end > c.start && c.start >= 0 && c.end <= len(src) {
-			out = append(out, injectionRange{language: lang, start: c.start, end: c.end, root: root})
-		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -194,7 +217,7 @@ func byPosition(a, b rawCapture) int {
 	return int(a.pattern) - int(b.pattern)
 }
 
-func (p *patternInfo) holds(caps []rawCapture, src []byte) bool {
+func (p *patternInfo) holds(caps []rawCapture, src string) bool {
 	for i := range p.preds {
 		if !p.preds[i].holds(caps, src) {
 			return false
@@ -203,9 +226,9 @@ func (p *patternInfo) holds(caps []rawCapture, src []byte) bool {
 	return true
 }
 
-func captureBytes(src []byte, c rawCapture) []byte {
+func captureText(src string, c rawCapture) string {
 	if c.start < 0 || c.end > len(src) || c.start > c.end {
-		return nil
+		return ""
 	}
 	return src[c.start:c.end]
 }
@@ -220,11 +243,11 @@ func nodesOf(caps []rawCapture, id uint32) []rawCapture {
 	return out
 }
 
-func (p *predicate) holds(caps []rawCapture, src []byte) bool {
+func (p *predicate) holds(caps []rawCapture, src string) bool {
 	nodes := nodesOf(caps, p.capture)
 	if p.kind == predAnyOf {
 		for _, c := range nodes {
-			if p.set[string(captureBytes(src, c))] == p.neg {
+			if p.set[captureText(src, c)] == p.neg {
 				return false
 			}
 		}
@@ -238,14 +261,14 @@ func (p *predicate) holds(caps []rawCapture, src []byte) bool {
 		var ok bool
 		switch {
 		case p.kind == predMatch:
-			ok = p.re.Match(captureBytes(src, c))
+			ok = p.re.MatchString(captureText(src, c))
 		case p.other >= 0:
 			if i >= len(others) {
 				break
 			}
-			ok = bytes.Equal(captureBytes(src, c), captureBytes(src, others[i]))
+			ok = captureText(src, c) == captureText(src, others[i])
 		default:
-			ok = string(captureBytes(src, c)) == p.value
+			ok = captureText(src, c) == p.value
 		}
 		ok = ok != p.neg
 		if p.any && ok {

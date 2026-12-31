@@ -96,6 +96,7 @@ type symbolInfo struct {
 	name                      string
 	visible, named, supertype bool
 	public                    uint16
+	subtypes                  []uint16 // the nodes that a supertype stands for
 }
 
 type fieldEntry struct {
@@ -127,10 +128,10 @@ type Language struct {
 	onRule   table // -> state
 
 	classes  int
-	ascii    [utf8.RuneSelf]uint8
-	page     []uint8 // class block by rune>>8
-	blocks   []uint8 // 256 classes each
-	badClass uint8   // class of bytes that are not UTF-8
+	ascii    [utf8.RuneSelf]uint16
+	page     []uint8  // class block by rune>>8
+	blocks   []uint16 // 256 classes each
+	badClass uint16   // class of bytes that are not UTF-8
 	main     lexer
 	keywords lexer
 
@@ -211,6 +212,9 @@ func decode(data []byte) (*Language, error) {
 		f := r.int()
 		s.visible, s.named, s.supertype = f&1 != 0, f&2 != 0, f&4 != 0
 		s.public = r.u16()
+		if s.supertype {
+			s.subtypes = list(r, r.u16)
+		}
 		return s
 	})
 	l.fields = list(r, r.string)
@@ -229,13 +233,18 @@ func decode(data []byte) (*Language, error) {
 
 	l.reserved = list(r, func() []uint16 { return list(r, r.u16) })
 	l.externalSyms = list(r, r.u16)
-	l.externalSets = list(r, func() []bool {
-		set := make([]bool, len(l.externalSyms))
-		for _, i := range list(r, r.int) {
-			set[i] = true
+	// Some scanners look for a token beyond the last one, which is the first
+	// token of the next set when the sets are the rows of a C array.
+	n := len(l.externalSyms)
+	sets := list(r, func() []int { return list(r, r.int) })
+	rows := make([]bool, (len(sets)+1)*n)
+	l.externalSets = make([][]bool, len(sets))
+	for i, set := range sets {
+		for _, j := range set {
+			rows[i*n+j] = true
 		}
-		return set
-	})
+		l.externalSets[i] = rows[i*n : (i+2)*n]
+	}
 	l.modes = make([]lexMode, r.size())
 	for i := range l.modes {
 		l.modes[i].lex = r.u16() - 1
@@ -327,25 +336,25 @@ func (r *reader) table(states, symbols int) table {
 
 func (l *Language) charClasses(r *reader) {
 	l.classes = r.int()
-	l.badClass = uint8(r.int())
+	l.badClass = r.u16()
 	type run struct {
 		start rune
-		class uint8
+		class uint16
 	}
 	runs := make([]run, r.size())
 	at := 0
 	for i := range runs {
 		at += r.int()
-		runs[i] = run{rune(at), uint8(r.int())}
+		runs[i] = run{rune(at), r.u16()}
 	}
 	if len(runs) == 0 || runs[0].start != 0 {
 		r.err = errors.New("bad character classes")
 		return
 	}
-	index := map[string]uint8{}
+	index := map[[256]uint16]uint8{}
 	l.page = make([]uint8, (utf8.MaxRune+1)>>8)
 	k := 0
-	var block [256]uint8
+	var block [256]uint16
 	for p := range l.page {
 		for i := range block {
 			c := rune(p<<8 | i)
@@ -357,10 +366,10 @@ func (l *Language) charClasses(r *reader) {
 		if p == 0 {
 			copy(l.ascii[:], block[:])
 		}
-		id, ok := index[string(block[:])]
+		id, ok := index[block]
 		if !ok {
 			id = uint8(len(index))
-			index[string(block[:])] = id
+			index[block] = id
 			l.blocks = append(l.blocks, block[:]...)
 		}
 		l.page[p] = id
@@ -394,7 +403,7 @@ func (r *reader) lexer(classes int) lexer {
 	return x
 }
 
-func (l *Language) class(c rune) uint8 {
+func (l *Language) class(c rune) uint16 {
 	return l.blocks[int(l.page[c>>8])<<8|int(c&0xff)]
 }
 

@@ -23,6 +23,8 @@ type Parser struct {
 	// Check, if set, is called regularly with the number of parse steps made
 	// since the last call. If it returns an error, the parse stops.
 	Check func(steps int) error
+	// Failed counts how often an external scanner failed.
+	Failed int
 
 	lang    *Language
 	lexer   Lexer
@@ -280,6 +282,25 @@ func (p *Parser) shiftOld(v int, id uint32) {
 	p.cached.token = 0
 }
 
+// scan runs the external scanner with the given state and puts its new state
+// into p.saved. If it fails, as C code does in its own way when it reads
+// outside of an array or never ends, it has found nothing.
+func (p *Parser) scan(state []byte, valid []bool) (found bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			p.Failed++
+			p.scanner = p.lang.newScanner()
+			found = false
+		}
+	}()
+	p.scanner.Restore(state)
+	if !p.scanner.Scan(&p.lexer, valid) {
+		return false
+	}
+	p.saved = p.scanner.Append(p.saved[:0])
+	return true
+}
+
 func (p *Parser) cachedToken(state uint16, pos, external uint32) uint32 {
 	t := p.cached.token
 	if t == 0 || p.cached.pos != pos || !p.forest.sameScannerState(p.cached.external, external) {
@@ -327,12 +348,14 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 			l.begin()
 			l.peek()
 			p.resumed = append(p.resumed[:0], f.scanners[f.nodes[external].scanner]...)
-			p.scanner.Restore(p.resumed)
-			found := p.scanner.Scan(l, lang.externalSets[mode.external])
+			resumed := p.resumed
+			if external == 0 {
+				resumed = nil
+			}
+			found := p.scan(resumed, lang.externalSets[mode.external])
 			l.finish()
 			if found {
 				sym = lang.externalSyms[l.Token]
-				p.saved = p.scanner.Append(p.saved[:0])
 				scannerState = f.scannerState(p.saved)
 				changed := scannerState != f.nodes[external].scanner
 				if l.end.bytes <= at.bytes && !changed {

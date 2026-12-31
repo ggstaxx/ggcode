@@ -59,7 +59,7 @@ func translate(t *testing.T, src string) (string, error) {
 	if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Translate("clang", file, "x")
+	out, err := Translate("clang", file, "x", "x")
 	return string(out), err
 }
 

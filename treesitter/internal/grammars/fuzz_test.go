@@ -44,5 +44,8 @@ func FuzzScanners(f *testing.F) {
 		if err := p.Parse(languages[names[int(lang)%len(names)]](), src, &tree); err != nil && err != tooLong {
 			t.Fatal(err)
 		}
+		if p.Failed > 0 {
+			t.Fatal("the scanner failed")
+		}
 	})
 }

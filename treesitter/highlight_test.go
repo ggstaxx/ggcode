@@ -75,7 +75,7 @@ func TestHighlights(t *testing.T) {
 					if r[1] == 0 {
 						continue
 					}
-					spans, injs, err := w.highlight(context.Background(), &engineConfig{}, id, []byte(src), r[0], r[1], true)
+					spans, injs, err := w.highlight(context.Background(), &engineConfig{}, id, src, r[0], r[1], true)
 					if err != nil {
 						t.Fatalf("%q: %v", src, err)
 					}
@@ -105,7 +105,7 @@ func TestHighlights(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
-	src := []byte(strings.Repeat(samples["go"], 200))
+	src := strings.Repeat(samples["go"], 200)
 	run := func(ctx context.Context, opts ...Option) error {
 		var w worker
 		cfg := NewEngine(opts...).cfg

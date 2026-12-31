@@ -27,6 +27,16 @@ type Tree struct {
 	Nodes []Node
 }
 
+// Renamed calls yield for every visible symbol that has another name than the
+// nodes made from it.
+func (l *Language) Renamed(yield func(name, node string, named bool)) {
+	for _, s := range l.symbols {
+		if p := l.symbols[s.public]; s.visible && s.name != p.name {
+			yield(s.name, p.name, s.named)
+		}
+	}
+}
+
 // SymbolName returns the name of a node's symbol.
 func (l *Language) SymbolName(sym uint16) string {
 	if sym == symError {
