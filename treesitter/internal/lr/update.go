@@ -340,6 +340,11 @@ func (p *Parser) settle(n *parseNode, extras []uint32) {
 	}
 	for _, id := range extras {
 		next(id)
+		if p.forest.nodes[id].cost != 0 {
+			// The error was found before the node was complete, so the parser
+			// must not get past the node without it.
+			n.flags |= unfit
+		}
 	}
 	if p.look != 0 {
 		next(p.look)
