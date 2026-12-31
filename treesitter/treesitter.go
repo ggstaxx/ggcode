@@ -1,14 +1,18 @@
 // Package treesitter supplies ggcode's embedded tree-sitter syntax highlighting
-// engine: Go parsers for over 300 languages, generated from tree-sitter
-// grammars, without cgo. Its only dependency is the regexp package of ggrep.
+// engine: pure-Go parsers generated from tree-sitter grammars, without cgo.
+// Its only dependency is the regexp package of ggrep.
 //
-// Most languages, with their queries and file names, come from the Helix
-// editor; see helix.go and internal/gen/helix. A language costs memory once it
-// is used. Of the queries, only highlights and injections have an effect; the
-// predicates #is-not? and #offset! and the capture injection.filename have none.
+// By default this package embeds 18 core languages (go, rust, python,
+// javascript, typescript, tsx, json, yaml, toml, sql, bash, css, html, c, cpp,
+// markdown, markdown_inline, diff) so applications keep binary size small and
+// link only permissive grammars and queries. For over 300 additional languages
+// from the Helix editor (MPL-2.0 queries), opt in via package
+// github.com/ggstaxx/ggcode/treesitter/helix (helix.Registry() or
+// treesitter.WithPack(helix.Pack())).
 //
-// The grammars and queries have licenses of their own, which are next to them.
-// Those queries that come from Helix are under the MPL 2.0.
+// A language costs memory once it is used. Of the queries, only highlights and
+// injections have an effect; the predicates #is-not? and #offset! and the
+// capture injection.filename have none.
 //
 // A syntax.Session of this package keeps the syntax tree once its text has
 // changed, so that after an edit it only parses and matches what is different.
@@ -75,8 +79,6 @@ type LanguageConfig struct {
 	Globs        []string // lowercase patterns for the last elements of a path
 	Shebangs     []string // interpreter basenames matched on #! first line
 	InternalOnly bool     // reachable via language injection only (e.g. markdown_inline)
-
-	queries string // directory under queries/ if it is not Key
 }
 
 // Pack is an opt-in bundle of grammars and queries (such as
@@ -137,7 +139,6 @@ func newLangSet(packs []*pack.Pack) *langSet {
 					Globs:        e.Globs,
 					Shebangs:     e.Shebangs,
 					InternalOnly: e.InternalOnly,
-					queries:      e.Queries,
 				},
 				grammar: &grammar{
 					load:    e.Load,
@@ -233,7 +234,7 @@ var (
 func resolveLangSet(packs []*pack.Pack) *langSet {
 	switch len(packs) {
 	case 0:
-		return defaultLangSet()
+		return coreLangSet()
 	case 1:
 		if v, ok := packSets.Load(packs[0]); ok {
 			return v.(*langSet)
@@ -244,34 +245,6 @@ func resolveLangSet(packs []*pack.Pack) *langSet {
 		return newLangSet(packs)
 	}
 }
-
-// temporary bridge until helix moves into treesitter/helix in the next commit.
-var defaultLangSet = sync.OnceValue(func() *langSet {
-	entries := make([]pack.Entry, len(helixCatalog))
-	for i, c := range helixCatalog {
-		entries[i] = pack.Entry{
-			Key:          c.Key,
-			Info:         c.Info,
-			Comment:      c.Comment,
-			TabSize:      c.TabSize,
-			Aliases:      c.Aliases,
-			Extensions:   c.Extensions,
-			Filenames:    c.Filenames,
-			Globs:        c.Globs,
-			Shebangs:     c.Shebangs,
-			InternalOnly: c.InternalOnly,
-			Queries:      c.queries,
-			Load:         helixGrammars[i].load,
-		}
-	}
-	return newLangSet([]*pack.Pack{{Name: "helix", Queries: queryFS, Entries: entries}})
-})
-
-// languageCount is the number of languages, whose IDs start with 0.
-const languageCount = langCount + LanguageID(len(helixCatalog))
-
-func (id LanguageID) config() *LanguageConfig { return defaultLangSet().config(id) }
-func (id LanguageID) grammar() *grammar       { return defaultLangSet().grammar(id) }
 
 var catalog = [langCount]LanguageConfig{
 	LangGo: {
@@ -441,17 +414,18 @@ type pathGlob struct {
 	id      LanguageID
 }
 
-// Languages returns the sorted canonical keys of all user-selectable built-in
-// languages.
+// Languages returns the sorted canonical keys of all user-selectable core
+// built-in languages. For Helix languages, use Engine.Languages or
+// treesitter/helix.Languages.
 func Languages() []string {
-	return slices.Clone(defaultLangSet().names)
+	return slices.Clone(coreLangSet().names)
 }
 
 // Lookup maps spec (explicit Language, Path filename/extension, or FirstLine
-// shebang) to one of the built-in language configurations. The slices in the
-// returned LanguageConfig are shared and must be treated as read-only.
+// shebang) to one of the core built-in language configurations. The slices in
+// the returned LanguageConfig are shared and must be treated as read-only.
 func Lookup(spec syntax.DocumentSpec) (LanguageConfig, bool) {
-	return defaultLangSet().lookup(spec)
+	return coreLangSet().lookup(spec)
 }
 
 // matchGlob reports whether the last elements of a path match a pattern. The
@@ -511,16 +485,6 @@ func parseShebang(firstLine string) string {
 		return ""
 	}
 	return prog
-}
-
-// readQueryFile reads a query of a language. Helix's queries may include those
-// of other languages.
-func (c *LanguageConfig) readQueryFile(name string) (string, bool) {
-	dir := c.queries
-	if dir == "" {
-		dir = c.Key
-	}
-	return readQuery(queryFS, dir, name, nil)
 }
 
 func readQuery(fsys fs.FS, dir, name string, outer []string) (string, bool) {

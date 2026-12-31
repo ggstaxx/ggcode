@@ -413,6 +413,9 @@ func TestPackageDependencyBoundaries(t *testing.T) {
 	check(".", "github.com/ggstaxx/ggcode/treesitter")
 	check("./syntax", "github.com/ironpark/ggui")
 	check("./treesitter", "github.com/ironpark/ggui")
+	check("./treesitter", "github.com/ggstaxx/ggcode/treesitter/helix")
+	check("./treesitter", "github.com/ggstaxx/ggcode/treesitter/internal/helix")
+	check("./treesitter/helix", "github.com/ironpark/ggui")
 }
 
 type countingLang struct {

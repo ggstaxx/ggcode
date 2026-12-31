@@ -130,3 +130,27 @@ func TestLimits(t *testing.T) {
 		t.Errorf("canceled: got %v", err)
 	}
 }
+
+func TestMatchGlob(t *testing.T) {
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"i3/config", "/home/x/.config/i3/config", true},
+		{"i3/config", "i3/config", true},
+		{"i3/config", "ai3/config", false},
+		{"i3/config", "i3/config/x", false},
+		{"/etc/x", "/etc/x", true},
+		{"/etc/x", "a/etc/x", false},
+		{"dockerfile.*", "a/dockerfile.dev", true},
+		{"jj/**/*.toml", "jj/a.toml", true},
+		{"jj/**/*.toml", "x/jj/a/b/c.toml", true},
+		{"jj/**/*.toml", "x/jj/a/b/c.txt", false},
+		{".github/workflows/*.yml", "r/.github/workflows/ci.yml", true},
+		{".github/workflows/*.yml", "r/.github/workflows/a/ci.yml", false},
+	} {
+		if got := matchGlob(c.pattern, c.name); got != c.want {
+			t.Errorf("%s matches %s: %v", c.pattern, c.name, got)
+		}
+	}
+}
