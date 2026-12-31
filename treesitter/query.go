@@ -263,51 +263,62 @@ func (w *tsWorker) runMatches(q *compiledQuery, treePtr int32, src []byte, start
 }
 
 func (w *tsWorker) runCaptures(q *compiledQuery, treePtr int32, src []byte, start, end int) []rawCapture {
-	ms := w.runMatches(q, treePtr, src, start, end)
 	var out []rawCapture
-	for _, m := range ms {
-		for _, c := range m.captures {
-			if c.index < 0 || c.index >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
-				continue
-			}
-			if c.end <= start || c.start >= end || c.end <= c.start {
-				continue
-			}
-			out = append(out, c)
-		}
+	for _, m := range w.runMatches(q, treePtr, src, start, end) {
+		out = q.appendCaptures(out, m.captures, start, end)
 	}
 	slices.SortStableFunc(out, byPosition)
 	return out
 }
 
-func (w *tsWorker) extractInjections(q *compiledQuery, treePtr int32, src []byte, start, end int) []injectionRange {
-	contentIdx := slices.Index(q.names, "injection.content")
-	if contentIdx < 0 {
-		return nil
-	}
-	langIdx := slices.Index(q.names, "injection.language")
-	ms := w.runMatches(q, treePtr, src, start, end)
-	var out []injectionRange
-	for _, m := range ms {
-		lang := ""
-		if m.pattern < len(q.patterns) {
-			lang = q.patterns[m.pattern].props["injection.language"]
-		}
-		if lang == "" && langIdx >= 0 {
-			for _, c := range m.captures {
-				if c.index == langIdx {
-					lang = strings.TrimSpace(string(captureBytes(src, c)))
-					break
-				}
-			}
-		}
-		if lang == "" {
+// appendCaptures appends the captures of a match that highlight something in
+// [start, end).
+func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) []rawCapture {
+	for _, c := range caps {
+		if c.index < 0 || c.index >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
 			continue
 		}
-		for _, c := range m.captures {
-			if c.index == contentIdx && c.end > c.start && c.start >= 0 && c.end <= len(src) {
-				out = append(out, injectionRange{language: lang, start: c.start, end: c.end})
+		if c.end <= start || c.start >= end || c.end <= c.start {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (w *tsWorker) extractInjections(q *compiledQuery, treePtr int32, src []byte, start, end int) []injectionRange {
+	var out []injectionRange
+	for _, m := range w.runMatches(q, treePtr, src, start, end) {
+		out = q.appendInjections(out, m.pattern, m.captures, src)
+	}
+	return out
+}
+
+// appendInjections appends the ranges that a match of an injection query
+// marks as being in another language.
+func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, caps []rawCapture, src []byte) []injectionRange {
+	contentIdx := slices.Index(q.names, "injection.content")
+	if contentIdx < 0 {
+		return out
+	}
+	lang := ""
+	if pattern < len(q.patterns) {
+		lang = q.patterns[pattern].props["injection.language"]
+	}
+	if langIdx := slices.Index(q.names, "injection.language"); lang == "" && langIdx >= 0 {
+		for _, c := range caps {
+			if c.index == langIdx {
+				lang = strings.TrimSpace(string(captureBytes(src, c)))
+				break
 			}
+		}
+	}
+	if lang == "" {
+		return out
+	}
+	for _, c := range caps {
+		if c.index == contentIdx && c.end > c.start && c.start >= 0 && c.end <= len(src) {
+			out = append(out, injectionRange{language: lang, start: c.start, end: c.end})
 		}
 	}
 	return out

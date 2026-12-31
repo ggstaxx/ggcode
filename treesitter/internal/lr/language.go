@@ -1,0 +1,446 @@
+// Package lr runs the parsers that package gen generates: a table-driven
+// lexer, a GLR parser with error recovery, and pattern queries over the
+// resulting trees.
+//
+// It implements the algorithms of the tree-sitter runtime, so that a grammar
+// yields the same tree here as there, but not its data structures. Everything
+// a parse allocates lives in a few pointer-free slices that the next parse
+// reuses, and the finished tree is a single slice in source order.
+package lr
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math/bits"
+	"sort"
+	"sync"
+	"unicode/utf8"
+)
+
+// Symbols that no grammar defines.
+const (
+	symEnd         = 0
+	symErrorRepeat = 0xfffe // an unfinished run of skipped tokens
+	symError       = 0xffff
+	noToken        = 0xffff // lexer states that accept nothing
+)
+
+// stateNone is the lexer state of parse states that end an extra rule: they
+// reduce without looking at the next token.
+const stateNone = 0xffff
+
+type actionKind uint8
+
+// The order is that of the generator.
+const (
+	actAccept actionKind = iota
+	actShift
+	actShiftExtra
+	actRecover
+	actReduce
+)
+
+type action struct {
+	kind       actionKind
+	repetition bool
+	count      uint8
+	target     uint16 // state for shifts, symbol for reductions
+	production uint16
+	dynamic    int16
+}
+
+type cell struct {
+	first    uint32 // index into Language.actions
+	count    uint8
+	reusable bool
+}
+
+// table is a sparse table by state and symbol. A bitmap for each row tells
+// which entries exist; their values are stored without gaps.
+type table struct {
+	row   []uint16 // by state; states with equal rows share one
+	width int      // bitmap words per row
+	bits  []uint64
+	first []uint32 // index into val of the first entry of each word
+	val   []uint16
+}
+
+func (t *table) at(state, sym uint16) uint16 {
+	i := int(t.row[state])*t.width + int(sym>>6)
+	word, bit := t.bits[i], uint64(1)<<(sym&63)
+	if word&bit == 0 {
+		return 0
+	}
+	return t.val[int(t.first[i])+bits.OnesCount64(word&(bit-1))]
+}
+
+const (
+	nextSkip = 1 << 15 // the character precedes the token
+	gotoSelf = 0xffff
+)
+
+type lexer struct {
+	accept []uint16
+	eof    []uint16 // next state plus one at the end of input
+	next   []uint16 // by state and character class: next state plus one
+}
+
+type lexMode struct{ lex, external, reserved uint16 }
+
+type symbolInfo struct {
+	name                      string
+	visible, named, supertype bool
+	public                    uint16
+}
+
+type fieldEntry struct {
+	child     uint8
+	field     uint16
+	inherited bool
+}
+
+type production struct {
+	aliases []uint16 // by child; may be shorter than the rule
+	fields  []fieldEntry
+}
+
+// Language is a loaded grammar. It is immutable and safe for concurrent use.
+type Language struct {
+	Name string
+
+	symbols     []symbolInfo
+	fields      []string // 1-based
+	productions []production
+	tokens      int // symbols below this are tokens
+	word        uint16
+
+	modes    []lexMode
+	reserved [][]uint16
+	cells    []cell
+	actions  []action
+	onToken  table // -> cells
+	onRule   table // -> state
+
+	classes  int
+	ascii    [utf8.RuneSelf]uint8
+	page     []uint8 // class block by rune>>8
+	blocks   []uint8 // 256 classes each
+	badClass uint8   // class of bytes that are not UTF-8
+	main     lexer
+	keywords lexer
+
+	externalSyms []uint16
+	externalSets [][]bool
+	newScanner   func() Scanner
+}
+
+// Load returns a function that decodes a generated grammar on first use.
+func Load(data []byte, newScanner func() Scanner) func() *Language {
+	return sync.OnceValue(func() *Language {
+		l, err := decode(data)
+		if err != nil {
+			panic("lr: corrupt grammar: " + err.Error())
+		}
+		if len(l.externalSyms) > 0 && newScanner == nil {
+			panic("lr: grammar " + l.Name + " needs a scanner")
+		}
+		l.newScanner = newScanner
+		return l
+	})
+}
+
+// reader decodes the generator's output: a compressed stream of unsigned
+// varints. See (*numbered).encode in package gen for the layout.
+type reader struct {
+	b   []byte
+	err error
+}
+
+func (r *reader) int() int {
+	v, n := binary.Uvarint(r.b)
+	if n <= 0 || v > 1<<31 {
+		r.b, r.err = nil, errors.New("unexpected end of data")
+		return 0
+	}
+	r.b = r.b[n:]
+	return int(v)
+}
+
+func (r *reader) u16() uint16 { return uint16(r.int()) }
+
+// size reads the length of a list whose elements take at least a byte each.
+func (r *reader) size() int {
+	n := r.int()
+	if n > len(r.b) {
+		r.err = errors.New("list too long")
+		r.b = nil
+		return 0
+	}
+	return n
+}
+
+func (r *reader) string() string {
+	n := r.size()
+	s := string(r.b[:n])
+	r.b = r.b[n:]
+	return s
+}
+
+func list[T any](r *reader, read func() T) []T {
+	out := make([]T, r.size())
+	for i := range out {
+		out[i] = read()
+	}
+	return out
+}
+
+func decode(data []byte) (*Language, error) {
+	raw, err := io.ReadAll(flate.NewReader(bytes.NewReader(data)))
+	if err != nil {
+		return nil, err
+	}
+	r := &reader{b: raw}
+	l := &Language{Name: r.string()}
+	l.symbols = list(r, func() symbolInfo {
+		s := symbolInfo{name: r.string()}
+		f := r.int()
+		s.visible, s.named, s.supertype = f&1 != 0, f&2 != 0, f&4 != 0
+		s.public = r.u16()
+		return s
+	})
+	l.fields = list(r, r.string)
+	l.tokens = r.int()
+	l.word = r.u16()
+	l.productions = list(r, func() production {
+		return production{
+			aliases: list(r, r.u16),
+			fields: list(r, func() fieldEntry {
+				e := fieldEntry{child: uint8(r.int()), field: r.u16()}
+				e.inherited = r.int() != 0
+				return e
+			}),
+		}
+	})
+
+	l.reserved = list(r, func() []uint16 { return list(r, r.u16) })
+	l.externalSyms = list(r, r.u16)
+	l.externalSets = list(r, func() []bool {
+		set := make([]bool, len(l.externalSyms))
+		for _, i := range list(r, r.int) {
+			set[i] = true
+		}
+		return set
+	})
+	l.modes = make([]lexMode, r.size())
+	for i := range l.modes {
+		l.modes[i].lex = r.u16() - 1
+	}
+	for i := range l.modes {
+		l.modes[i].external = r.u16()
+	}
+	for i := range l.modes {
+		l.modes[i].reserved = r.u16()
+	}
+
+	l.cells = make([]cell, 1, 256)
+	for n := r.size(); n > 0; n-- {
+		c := cell{first: uint32(len(l.actions)), reusable: r.int() != 0}
+		for k := r.size(); k > 0; k-- {
+			a := action{kind: actionKind(r.int())}
+			switch a.kind {
+			case actShift:
+				a.target = r.u16()
+				a.repetition = r.int() != 0
+			case actReduce:
+				a.target = r.u16()
+				a.count = uint8(r.int())
+				d := r.int()
+				a.dynamic = int16(d>>1) ^ -int16(d&1)
+				a.production = r.u16()
+			}
+			l.actions = append(l.actions, a)
+			c.count++
+		}
+		l.cells = append(l.cells, c)
+	}
+	l.onToken = r.table(len(l.modes), len(l.symbols))
+	l.onRule = r.table(len(l.modes), len(l.symbols))
+	l.charClasses(r)
+	l.main = r.lexer(l.classes)
+	l.keywords = r.lexer(l.classes)
+	if r.err == nil && len(r.b) > 0 {
+		r.err = fmt.Errorf("%d trailing bytes", len(r.b))
+	}
+	return l, r.err
+}
+
+func (r *reader) table(states, symbols int) table {
+	t := table{row: make([]uint16, states), width: (symbols + 63) / 64}
+	rows := 0
+	for i := range t.row {
+		if back := r.int(); back == 0 {
+			t.row[i] = uint16(rows)
+			rows++
+		} else {
+			t.row[i] = uint16(rows - back)
+		}
+	}
+	values := list(r, r.u16)
+	t.bits = make([]uint64, rows*t.width)
+	t.first = make([]uint32, len(t.bits))
+	line := make([]uint16, t.width*64)
+	for i := range rows {
+		row := t.bits[i*t.width:][:t.width]
+		for n := r.size(); n > 0; n-- {
+			if len(values) == 0 {
+				r.err = errors.New("missing table values")
+				return t
+			}
+			sym := 0
+			for k := r.size(); k > 0; k-- {
+				if sym += r.int(); sym >= symbols {
+					r.err = errors.New("bad table entry")
+					return t
+				}
+				line[sym] = values[0]
+				row[sym>>6] |= 1 << (sym & 63)
+			}
+			values = values[1:]
+		}
+		for k, word := range row {
+			t.first[i*t.width+k] = uint32(len(t.val))
+			for ; word != 0; word &= word - 1 {
+				t.val = append(t.val, line[k<<6|bits.TrailingZeros64(word)])
+			}
+		}
+	}
+	return t
+}
+
+func (l *Language) charClasses(r *reader) {
+	l.classes = r.int()
+	l.badClass = uint8(r.int())
+	type run struct {
+		start rune
+		class uint8
+	}
+	runs := make([]run, r.size())
+	at := 0
+	for i := range runs {
+		at += r.int()
+		runs[i] = run{rune(at), uint8(r.int())}
+	}
+	if len(runs) == 0 || runs[0].start != 0 {
+		r.err = errors.New("bad character classes")
+		return
+	}
+	index := map[string]uint8{}
+	l.page = make([]uint8, (utf8.MaxRune+1)>>8)
+	k := 0
+	var block [256]uint8
+	for p := range l.page {
+		for i := range block {
+			c := rune(p<<8 | i)
+			for k+1 < len(runs) && runs[k+1].start <= c {
+				k++
+			}
+			block[i] = runs[k].class
+		}
+		if p == 0 {
+			copy(l.ascii[:], block[:])
+		}
+		id, ok := index[string(block[:])]
+		if !ok {
+			id = uint8(len(index))
+			index[string(block[:])] = id
+			l.blocks = append(l.blocks, block[:]...)
+		}
+		l.page[p] = id
+	}
+	if len(index) > 256 {
+		r.err = errors.New("too many character class blocks")
+	}
+}
+
+func (r *reader) lexer(classes int) lexer {
+	n := r.size()
+	x := lexer{make([]uint16, n), make([]uint16, n), make([]uint16, n*classes)}
+	for i := range n {
+		x.accept[i] = r.u16() - 1
+		x.eof[i] = r.u16()
+		for c := 0; c < classes; {
+			run, to := r.int()+1, r.int()
+			v := uint16(to >> 1)
+			if to&1 != 0 {
+				v |= nextSkip
+			}
+			for ; run > 0 && c < classes; run-- {
+				x.next[i*classes+c] = v
+				c++
+			}
+			if r.err != nil {
+				return x
+			}
+		}
+	}
+	return x
+}
+
+func (l *Language) class(c rune) uint8 {
+	return l.blocks[int(l.page[c>>8])<<8|int(c&0xff)]
+}
+
+func (l *Language) cell(state, sym uint16) cell {
+	if sym >= symErrorRepeat {
+		return cell{}
+	}
+	return l.cells[l.onToken.at(state, sym)]
+}
+
+func (l *Language) actionsOf(c cell) []action { return l.actions[c.first:][:c.count] }
+
+// next returns the state after sym in state, or 0.
+func (l *Language) next(state, sym uint16) uint16 {
+	switch {
+	case sym >= symErrorRepeat:
+		return 0
+	case int(sym) < l.tokens:
+		c := l.cell(state, sym)
+		if c.count == 0 {
+			return 0
+		}
+		switch a := &l.actions[c.first+uint32(c.count)-1]; a.kind {
+		case actShift:
+			return a.target
+		case actShiftExtra:
+			return state
+		}
+		return 0
+	}
+	to := l.onRule.at(state, sym)
+	if to == gotoSelf {
+		return state
+	}
+	return to
+}
+
+func (l *Language) isReserved(state, sym uint16) bool {
+	set := l.reserved[l.modes[state].reserved]
+	i := sort.Search(len(set), func(i int) bool { return set[i] >= sym })
+	return i < len(set) && set[i] == sym
+}
+
+func (l *Language) visibleNamed(sym uint16) (visible, named bool) {
+	switch sym {
+	case symError:
+		return true, true
+	case symErrorRepeat:
+		return false, false
+	}
+	s := &l.symbols[sym]
+	return s.visible, s.named
+}

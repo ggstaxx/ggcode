@@ -19,6 +19,7 @@ import (
 )
 
 //go:generate sh internal/tsgen/build.sh
+//go:generate sh internal/gen/build.sh
 
 //go:embed queries
 var queryFS embed.FS

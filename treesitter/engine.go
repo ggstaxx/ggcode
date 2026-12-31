@@ -54,8 +54,9 @@ func WithWorkers(n int) Option {
 	}
 }
 
-// WithStepBudget sets the deterministic wasm2go step limit per parse or query
-// call (0 disables the step limit).
+// WithStepBudget sets the deterministic step limit per parse or query call (0
+// disables the step limit). A step is a Wasm instruction block or, in
+// languages with a generated Go parser, a parser action, which does more.
 func WithStepBudget(steps uint64) Option {
 	return func(c *engineConfig) { c.stepBudget = steps }
 }
@@ -362,6 +363,8 @@ type tsWorker struct {
 	hlQ     [langCount]*compiledQuery
 	injQ    [langCount]*compiledQuery
 	injInit [langCount]bool
+
+	native nativeWorker
 }
 
 func (w *tsWorker) ensureMod() *tsbase.Module {
@@ -383,6 +386,7 @@ func (w *tsWorker) reset() {
 	w.hlQ = [langCount]*compiledQuery{}
 	w.injQ = [langCount]*compiledQuery{}
 	w.injInit = [langCount]bool{}
+	w.native = nativeWorker{}
 }
 
 func (w *tsWorker) callWithin(ctx context.Context, fn func()) (err error) {
@@ -551,6 +555,13 @@ func (w *tsWorker) ensureInjections(id LanguageID, langPtr int32) *compiledQuery
 }
 
 func (w *tsWorker) highlightAndCollectInjections(ctx context.Context, id LanguageID, src []byte, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
+	if natives[id] != nil {
+		return w.native.highlight(ctx, &w.engine.cfg, id, src, from, to, wantInjections)
+	}
+	return w.highlightWasm(ctx, id, src, from, to, wantInjections)
+}
+
+func (w *tsWorker) highlightWasm(ctx context.Context, id LanguageID, src []byte, from, to int, wantInjections bool) ([]syntax.Span, []injectionRange, error) {
 	var (
 		spans []syntax.Span
 		injs  []injectionRange
