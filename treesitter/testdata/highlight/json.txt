@@ -1,0 +1,13 @@
+1-4 string "\"a\""
+7-8 number "1"
+10-16 number "-2.5e3"
+18-22 constant "true"
+24-28 constant "null"
+31-33 string "\"b"
+33-35 string.escape "\\u"
+35-40 string "00e9\""
+43-46 string "\"c\""
+48-50 string "\"x"
+50-52 string.escape "\\n"
+52-53 string "\""
+variants 4c8c0f0c4c15ec64bd8285bef1b313b072ba8bbccdbf7cc8a16a9fad5326b732

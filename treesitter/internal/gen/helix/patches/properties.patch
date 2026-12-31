@@ -1,0 +1,37 @@
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -1,3 +1,4 @@
++#include "tree_sitter/alloc.h"
+ #include "tree_sitter/parser.h"
+ 
+ #ifdef _MSC_VER
+@@ -8,21 +9,23 @@
+ 
+ enum TokenType { FAKE_EOL };
+ 
+-static bool reached_eof = false;
++typedef struct { bool reached_eof; } Scanner;
+ 
+ bool tree_sitter_properties_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
+   lexer->result_symbol = FAKE_EOL;
+-  return reached_eof = !reached_eof && valid_symbols[FAKE_EOL] && lexer->eof(lexer);
++  Scanner *scanner = payload;
++  return scanner->reached_eof = !scanner->reached_eof && valid_symbols[FAKE_EOL] && lexer->eof(lexer);
+ }
+ 
+ unsigned tree_sitter_properties_external_scanner_serialize(void *payload, char *buffer) {
+-  return reached_eof;
++  buffer[0] = 0;
++  return ((Scanner *)payload)->reached_eof;
+ }
+ 
+ void tree_sitter_properties_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
+-  reached_eof = length;
++  ((Scanner *)payload)->reached_eof = length != 0;
+ }
+ 
+-void *tree_sitter_properties_external_scanner_create() { return NULL; }
++void *tree_sitter_properties_external_scanner_create() { return ts_calloc(1, sizeof(Scanner)); }
+ 
+-void tree_sitter_properties_external_scanner_destroy(void *payload) { }
++void tree_sitter_properties_external_scanner_destroy(void *payload) { ts_free(payload); }

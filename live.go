@@ -44,17 +44,17 @@ type Live struct {
 	busySig *ggui.StateValue[bool]
 	busy    atomic.Bool
 
-	mu           sync.Mutex
-	closed       bool
-	gen          uint64
-	lang         syntax.Language
-	sess         syntax.Session
-	current      syntax.Highlights
-	inFlight     bool
-	cancel       context.CancelFunc
-	postQueued   bool
-	busyQueued   bool
-	postedBusy   bool
+	mu         sync.Mutex
+	closed     bool
+	gen        uint64
+	lang       syntax.Language
+	sess       syntax.Session
+	current    syntax.Highlights
+	inFlight   bool
+	cancel     context.CancelFunc
+	postQueued bool
+	busyQueued bool
+	postedBusy bool
 
 	// Last text attempted or completed for deduplication (prevents infinite
 	// retries when a parse fails or the same text is re-submitted every frame).
@@ -452,6 +452,9 @@ func (l *Live) workerLoop() {
 			// Real parse failure (e.g. step limit or timeout): do not retry
 			// the same text, and force a full parse on the next edit.
 			l.hasSucceeded = false
+		} else if l.pending && l.editsValid {
+			// Canceled by a newer edit: the session has not seen these either.
+			l.pendingEdits = append(edits, l.pendingEdits...)
 		}
 		l.mu.Unlock()
 

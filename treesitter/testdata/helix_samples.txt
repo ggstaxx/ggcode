@@ -1,0 +1,2028 @@
+-- sway --
+impl ConvertTo<i64> for i32 {
+    fn convert(&self) -> i64 { *self as i64 }
+}
+-- awk --
+{
+  "abc" 12
+  a = 1 2
+  f() "hi"
+  42"num"
+  c = a + b 2
+}
+-- protobuf --
+syntax = "proto3";
+
+import 'bar\'.proto';
+import public "foo\".proto";
+-- textproto --
+# This is a comment
+# hi there
+
+b { c {
+  d: 5
+}}
+
+a {
+  b: {
+    c {
+      d: 1043E-04f
+      f: 0xfffFF00aeF
+      reg_scalar: 10
+      reg_scalar: -inf
+      reg_message { foo: "bar" }
+      [com.foo.ext.scalar]: 10
+      [com.foo.ext.message] { foo: "bar" }
+
+      any_value {
+        [type.googleapism/com.foo.any] { foo: "bar" }
+      }
+      nums: [
+        1,
+        2,
+        3,
+        4
+      ],
+      objs: [
+ ;       { a: 1 },
+        { a: 2 },
+        { a: 3 },
+        { a: 4 },
+      ],
+      nums2: 3,
+      nums2: 3,
+      nums2: 3,
+      nums2: 3,
+      nums2: 3,
+    }
+  }
+}
+-- eiffel --
+class A feature x
+  do
+    create {X} x.make
+    create x.make(True)
+    create Result
+  end
+end
+-- elixir --
+for x <- [1, 2, 1], reduce: %{} do
+  acc -> Map.update(acc, x, 1, & &1 + 1)
+end
+-- fennel --
+'[]
+`123
+`(+ ,a ,b)
+`("")
+'(bleh)
+#(+ $1 $2)
+#$3
+#[$1 $2 $3]
+#$
+#val
+#{: one : two}
+-- fish --
+[]
+[$status != 0]
+[ $status != 0 ]
+if [ [ = ] ]
+end
+-- flatbuffers --
+// Source: https://github.com/google/flatbuffers/blob/807adb73b20f0afd1cfe92c576339ac8d21592a7/tests/arrays_test.fbs#L19
+namespace MyGame.Example;
+
+enum TestEnum : byte { A, B, C }
+
+struct NestedStruct{
+  a:[int:2];
+  b:TestEnum;
+  c:[TestEnum:2];
+  d:[int64:2];
+}
+
+struct ArrayStruct{
+  a:float;
+  b:[int:0xF];
+  c:byte;
+  d:[NestedStruct:2];
+  e:int32;
+  f:[int64:2];
+}
+
+table ArrayTable{
+  a:ArrayStruct;
+}
+
+root_type ArrayTable;
+file_identifier "ARRT";
+file_extension "mon";
+-- mojo --
+lambda b, c: d("e" % f)
+lambda: True
+lambda a, b = c, *d, **e: a
+lambda (a, b): (a, b)
+-- janet --
+((compile (let [a 1] ~(+ ,a 1))))
+-- json-ld --
+[
+  345,
+  10.1,
+  10,
+  -10,
+  null,
+  true,
+  false,
+  { "stuff": "good" }
+]
+-- json5 --
+[1, "string", true, null, {key: "value"}]
+-- crystal --
+alias Foo = {Char, typeof(1 + w)}
+
+def p2 : ->{asdf: typeof(FOO)}; end
+-- c-sharp --
+var a = p is [1,2,x,] and [] or [2,..];
+if (aa is [(name: A.B), ..]) { }
+-- c3 --
+fn void main() {
+  ((((Foo))))(((foo))).(((@foo)))(((Bar{((((int))))})));
+}
+-- cel --
+a[1] + b.c[2.0] + d[1][2] + e[1].f(1, 2)
+-- spicedb --
+definition user {}
+definition document {
+  relation creator: user
+  permission write = creator
+}
+-- gomod --
+module github.com/tree-sitter-grammars/tree-sitter-query
+
+go 1.23
+
+toolchain go1.23.0
+
+require github.com/tree-sitter/go-tree-sitter v0.23.1
+
+require github.com/mattn/go-pointer v0.0.1 // indirect
+-- gotmpl --
+{{with $x := "output"}}{{$x | printf "%q"}}{{end}}
+-- gowork --
+replace golang.org/x/net v1.2.3 => example.com/fork/net v1.4.5 //test comment
+-- go-format-string --
+(define (f x) (+ x 1))
+-- typespec --
+enum Foo {
+  ...Bar
+  ...Bar.Baz
+
+  A;
+  @foo B: "test",
+  C: 123
+  D,
+}
+-- scss --
+@for $i from 1 through 3 {
+  background-color: lighten($base-color, $i * 5%);
+}
+-- less --
+.mixin(@a) when (lightness(@a) >= 50%) {
+  background-color: black;
+}
+-- htmldjango --
+<html>
+  {% for variable in list %}
+    {{ variable }}
+  {% empty %}
+    content
+  {% endfor %}
+</html>
+-- nickel --
+match {
+  x if is_integer x => x+1,
+  x if is_odd x => x,
+  {foo, bar} if foo && bar || (1+1==2) => true,
+}
+-- nix --
+{ a = 1; ${b} = "quux"; "c" = 3.14; x.y.z = <foo>; }
+-- ruby --
+# note
+class A < B
+  attr_reader :x
+  def f(a, b: 1)
+    puts "v #{a}\n" if a =~ /x+/
+  end
+end
+-- rshtml --
+@{
+    let mut count = 0;
+}
+
+@while count < 10 {
+    <p> Counter is: @count </p>
+    @(count += 1)
+}
+-- php --
+<h1 class="a">x</h1>
+<?php
+// note
+function f(int $a): string { return "v {$a}\n"; }
+if ($x) { ?>
+<b>y</b>
+<?php } ?>
+-- php-only --
+<?php
+
+class Nil {
+    public null $nil = null;
+ 
+    public function foo(null $v): null { }
+}
+-- blade --
+@forelse ($users as $user)
+    <li>{{ $user->name }}</li>
+@empty
+    <p>No users</p>
+@endforelse
+-- twig --
+{{ form_widget(child, {
+    parent_label_class: label_attr.class|default(''),
+}) }}
+-- latex --
+\documentclass{article}
+% note
+\begin{document}
+\section{One}
+Text \textbf{bold} and $x^2 + \alpha$.
+\end{document}
+-- bibtex --
+% note
+@article{key2024,
+  title = {A Title},
+  year = 2024,
+  author = "A and B"
+}
+-- lean --
+class PartialOrder (α : Sort u) where
+  rel : α → α → Prop
+  rel_refl : ∀ {x}, rel x x
+-- lpf --
+FREQUENCY PORT "clk" 25 MHZ;
+FREQUENCY PORT "clk" 25 KHZ;
+FREQUENCY PORT "clk" 25 HZ;
+-- julia --
+# note
+function f(x::Int; y=1.5)
+    for i in 1:x
+        println("a $(i)\n")
+    end
+    return :sym
+end
+-- java --
+package a;
+/** doc */
+public class A<T> extends B {
+  @Override int f(String s) { return s.length() + 0x1f; } // note
+}
+-- smali --
+.class public LA/BC;
+.super Ljava/lang/Object;
+.source ""
+
+.method public simple()V
+	.param p1
+.end method
+-- ledger --
+2012-03-10
+    * Assets:Bank A                 -20.00 u
+    ! Assets:Bank B                  20.00 u
+-- beancount --
+2018-03-21 * "Convert MR to KrisFlyer"
+    Assets:Test                -100 MR {0.0075 USD} @ 1 KRISFLYER
+    Assets:Krisflyer            100 KRISFLYER
+-- ocaml --
+x.y.z <- x;;
+x.(0).[0].{0,0} <- x;;
+x.%(0).M.%(0) <- x;;
+1 #? x.%(0);;
+-- ocaml-interface --
+module M : T with type t = t and module M := M and module type T = T
+module M : T with type t = t -> t
+-- dune --
+'sym
+`(1 ,2 ,@3 . 4)
+-- lua --
+-- note
+local t = { a = 1, "x" }
+function t.f(a)
+  for i, v in ipairs(a) do print(i .. "\n") end
+  return nil
+end
+-- luap --
+if x { y("a\n", 1.5) } // c
+-- lua-format-string --
+(define (f x) (+ x 1))
+-- teal --
+local tl = {
+   process: function(string, Env, Result, {string}): (Result, string) = nil,
+}
+-- svelte --
+{#await promise then value}
+	<p>The value is {value}</p>
+{/await}
+-- vue --
+<template>
+
+<form v-on:submit.prevent="onSubmit"> ... </form>
+
+</template>
+-- nestedtext --
+- [ a, b ]
+- { a: b }
+- "a"
+- 'b'
+- c
+-- haskell --
+a @a (A @a @(a :: a) @(A a :: a) @(∀ a . A a :: a)) @[A a] = a
+
+a = \ @a a @a -> a
+-- haskell-persistent --
+Person
+  name Text
+  email Text
+  deriving Eq
+  UniqueEmail email sql=email_id_key
+-- haskell-literate --
+This is a literate program.
+
+\begin{code}% don't typecheck this code block
+module Main where
+
+main :: IO ()
+main = putStrLn "Hello, World!"
+\end{code}
+
+And more documentation.
+-- purescript --
+f = case a of
+  b
+    | c <- d
+    , e f -> 1
+
+  C c
+    | d <- e
+    , f g -> 1
+
+  _ -> 1
+-- zig --
+const std = @import("std");
+
+// note
+pub fn main() !void {
+    var x: u32 = 0x1f;
+    if (x > 1) x += 1;
+    std.debug.print("{d}\n", .{x});
+}
+-- picat --
+array_ranges(Ranges,[i(1),'..'|S],SR) =>
+    Ranges=[$range(1,Max)|RangesR],
+    int_literal(Max,S,S1),
+    array_ranges_prime(RangesR,S1,SR).
+-- tsq --
+([(line_comment) (block_comment)] @injection.content
+ (#set! injection.language "comment"))
+-- cmake --
+message("${var} ${var}")
+-- make --
+ifneq (a,b)
+all:
+ifeq (a,b)
+	echo foo
+else
+	echo bar
+endif
+endif
+-- glsl --
+#version 150
+ 
+out vec4 colorOut;
+ 
+void main()
+{
+    colorOut = vec4(1.0, 0.0, 0.0, 1.0);
+}
+-- penrose --
+canvas {
+  width = 400
+  height = 400
+}
+
+colors {
+  contour = #00000093
+}
+
+global {
+  scalar globalVar = 50
+}
+
+forall repeatable Vertex v where HighlightVertex(v) as e; v has label with Vertex u {
+  override v.text.fillColor = color.red
+  ensure vdist(v.text.center, v.dot.center) < 10 in text
+  mat2x2 M = ((1,2),(3,4))
+  mat2x2 N = (M then M)'
+  vec2 p = (1, 2)
+  vec2 q = (p .* p) ./ p
+  tuple t = {1, ?}
+  scalar r = ?[3.14]
+  string name = nameof v
+}
+
+collect Vertex v into vs where HighlightVertex(v) foreach Vertex u {
+  override u.dot.fillColor = color.black
+}
+
+collect repeatable Vertex v into vs where HighlightVertex(v) with Vertex u {
+  total = numberof vs
+  centers = listof center from vs
+}
+
+layer v.shape above u.shape
+delete v.shape.fillColor
+-- perl --
+:- other_thing/3.
+
+:- get_out/4.
+
+g -->
+  ( car ->
+    true
+  ; otherwise ->
+    false
+  ).
+
+f(t, Log, M, frog(c, L, [], [G, T])):-
+  G =.. [cat, Dog, Frog],
+  G = cat(Dog, Frog),
+  'Logs',
+  "Cat".
+
+%
+/*
+cat
+*/
+-- embedded-perl --
+<% my $i = 10; %>
+<ul>
+  <% for my $j (1 .. $i) { %>
+    <li><%= $j %></li>
+  <% } %>
+</ul>
+<%== '<p>I ♥ Mojolicious!</p>' %>
+<%# Debug only %>
+<%%
+% my $sub = begin
+content
+% end
+-- pod --
+=pod
+
+=head1 NAME
+
+Text with B<bold>, I<italic> and C<code>.
+
+=over 4
+
+=item * one
+
+=back
+
+=cut
+-- racket --
+'sym
+`(1 ,2 ,@3 . 4)
+-- common-lisp --
+ (loop
+          for id upfrom 0
+          with frame = (nth-frame-list index))
+-- comment --
+TODO(user): see https://example.com/a and #12
+FIXME: broken
+-- wesl --
+if x { y("a\n", 1.5) } // c
+-- wgsl --
+   vim.cmd[[au BufRead,BufNewFile *.wgsl	set filetype=wgsl]]
+   
+   local parser_config = require "nvim-treesitter.parsers".get_parser_configs()
+   parser_config.wgsl = {
+       install_info = {
+           url = "https://github.com/szebniok/tree-sitter-wgsl",
+           files = {"src/parser.c"}
+       },
+   }
+   
+   require'nvim-treesitter.configs'.setup {
+       ensure_installed = {"wgsl"},
+       highlight = {
+           enable = true
+       },
+       incremental_selection = {
+           enable = true,
+           keymaps = {
+               init_selection = "gnn",
+               node_incremental = "grn",
+               scope_incremental = "grc",
+               node_decremental = "grm",
+           },
+       },
+   }
+   
+   vim.wo.foldmethod = "expr"
+   vim.wo.foldexpr = "nvim_treesitter#foldexpr()"
+   vim.o.foldlevelstart = 99 -- do not close folds when a buffer is opened
+   
+-- llvm --
+define void @main() {
+  %t2 = fdiv arcp reassoc <2 x float> <float 15.0e0, float 7.0e0>, %t1
+}
+-- llvm-mir --
+bb.0.entry:
+  %2 = MOV32rm $rip, 1, _, @bar, _, debug-location !27 :: (dereferenceable load (s32) from `i32* getelementptr inbounds ([2 x i32], [2 x i32]* @bar, i64 0, i64 0)`, !tbaa !28)
+-- tablegen --
+class WMMA_REGS<string Geom, string Frag, string PtxEltType> {
+  list<LLVMType> regs = !cond(
+    !eq(gft,"m8n8k4:a:f16") : !listsplat(llvm_v2f16_ty, 2),
+  );
+}
+-- mail --
+From: name1 <user1@example.com>
+To: name2 <user2@example.com>
+
+Hello world
+
+> Please tell me,
+> What's the first programming task?
+-- markdown-rustdoc --
+[Foo*bar\]]:my_(url) 'title (with parens)'
+
+[Foo*bar\]]
+-- djot --
+{=a
+b=}
+{+a
+b+}
+{-a
+b-}
+^a
+b^
+~a
+b~
+-- dart --
+void main() async {
+  final id = await Future.delayed(const Duration(seconds: 100));
+}
+-- scala --
+def first(x: Seq[Int]) = x match {
+  case e :+ _ => Some(e)
+  case _ => None
+}
+-- dockerfile --
+FROM scratch
+LABEL maintainer="fabio@vmware.com"
+COPY govc /
+ENTRYPOINT [ "/govc" ]
+-- docker-compose --
+- [ a, b ]
+- { a: b }
+- "a"
+- 'b'
+- c
+-- git-commit --
+amend! feat(test): allow fixup
+-- git-notes --
+Reviewed-by: A <a@example.com>
+
+fix: text
+# comment
+-- github-action --
+- [ a, b ]
+- { a: b }
+- "a"
+- 'b'
+- c
+-- git-rebase --
+fixup 3fb04ec add clipman for wl-clipboard history
+fixup -C 833c07a add gnome3.adwaita-icon-theme, fixing wofi lens/search icon
+fixup -c dd60ebd style and config wofi
+f 4f50bd5
+f -C 8e16698
+f -c 6017bf5
+-- regex --
+[-a-zA-Z0-9@:%._\+~#=]{2,256}\.[a-z]{2,6}\b([-a-zA-Z0-9@:%_\+.~#?&//=]*)
+-- git-config --
+[alias]
+	test = "!f() { echo test; }; f"
+	rbq = !"git rebase --quit \"$@\" #comment"
+-- git-attributes --
+[!abc]
+[^abc]
+[!a-z]
+[![:alpha:]]
+-- git-ignore --
+[!abc]
+[^abc]
+[!a-z]
+[![:alpha:]]
+-- graphql --
+interface Entity {
+  """
+  The entity unique identifier
+  """
+  id: String!
+}
+
+directive @skip on FIELD_DEFINITION
+
+interface Person {
+  name: String! # TODO: deprecate
+}
+
+type Contact implements Person {
+  name: String!
+}
+
+type User implements Entity & Person {
+  name: String!
+  username: String!
+  password: String
+  createdAt: Date
+}
+
+union People = User | Contact
+
+scalar Date
+
+enum Status {
+  ACTIVE
+  INACTIVE
+}
+
+input CreateUser {
+  username: String!
+  password: String! = "supersecretpassword"
+}
+
+extend type Query {
+  listUsers: [User]
+  getUser(id: ID!): User
+}
+
+extend type Mutation {
+  createUser(input: CreateUser): User
+}
+
+directive @auth(scope: String) repeatable on QUERY | MUTATION
+
+directive @dateFormat(format: String = "YY-MM-DD") on FIELD
+-- elm --
+test listList =
+    case listList of
+        a :: b :: _ ->
+            let
+                product : Float
+                product =
+                    a + b
+            in
+            product
+
+        _ ->
+            0
+-- iex --
+iex(1)> abs(1)>1
+false
+iex(1)> #(1)>
+-- rescript --
+<div>
+  {
+    let href = "https://github.com"
+    <a href> {React.string("Hello")} </a>
+  }
+</div>
+-- erlang --
+#function{entry = 1}
+#Var{}
+#function
+MyFunction#function{entry = 1}
+#function.entry     %% syntax for the element's index in the tuple
+ok.
+Name = (Mod#mod.name)#literal.val,
+Mod#mod.name#literal.val.
+-- kotlin --
+package a
+// note
+data class P(val x: Int, var s: String = "a$x\n")
+fun f(a: Int): Int { for (i in 1..a) println(i); return if (a > 1) a else 0 }
+-- hcl --
+tpl6 = <<-EOF
+  %{ for a in f(b) ~}
+    ( %{~if a~} "true" %{~else~} "false" %{~endif~} )
+  %{ endfor ~}
+EOF
+-- tfvars --
+tpl6 = <<-EOF
+  %{ for a in f(b) ~}
+    ( %{~if a~} "true" %{~else~} "false" %{~endif~} )
+  %{ endfor ~}
+EOF
+-- org --
+#+title: Notes
+* TODO Heading :tag:
+Text with *bold* and /italic/.
+- item
+#+begin_src go
+x := 1
+#+end_src
+-- solidity --
+contract Example {
+    function example() {
+        int a = true || false ? 1 : 2;
+    }
+}
+-- gleam --
+pub fn main() {
+  case xs {
+    [[]] -> io.println("one")
+    [[], ..] -> io.println("many")
+  }
+}
+-- quarto --
+[Foo*bar\]]:my_(url) 'title (with parens)'
+
+[Foo*bar\]]
+-- ron --
+[( foo: 1.0, bar: ( baz: "I'm nested" ) )]
+-- robot --
+*** Keywords ***
+
+Test Keyword
+  Some Keyword   ${{len(${items})}}
+-- r --
+2+a*2
+2+a+2
+!a + !b
+a <= 2 && 2 >= d
+a[1] <- foo || bar
+a && b(c) && d
+val <- foo %>% bar(1) %>% baz()
+-- rmarkdown --
+[Foo*bar\]]:my_(url) 'title (with parens)'
+
+[Foo*bar\]]
+-- swift --
+import Foundation
+// note
+struct P: Equatable { let x: Int }
+func f(_ a: Int) -> String { guard a > 1 else { return "" }; return "v \(a)\n" }
+-- erb --
+<ul>
+<% items.each do |i| %>
+  <li class="a"><%= i.name %></li>
+<% end %>
+</ul>
+-- ejs --
+<ul>
+<% for (const i of items) { %>
+  <li class="a"><%= i.name %></li>
+<% } %>
+</ul>
+-- eex --
+<%= f = form_for(fn -> %>
+  <%= text_input f, :name %>
+<% end) %>
+-- heex --
+<.func>
+  <:slot :let={foo}>
+    <%= foo %>
+  </:slot>
+</.func>
+-- gdscript --
+func hello():
+	match 0:
+		0 when false: print("does not run")
+		## Invalid:
+		# 1 when true, 2 when false: print("This does not parse")
+-- godot-resource --
+[id a="a/b"]
+dict = {
+"a": true
+}
+-- nu --
+def test [
+  x: int@cmd,
+  y: string@"cmd",
+  --zero(-z): list<string@cmd>
+= hello,
+  --one=one: int
+] {}
+-- devicetree --
+#if A(B || C) && \
+    !D(F)
+
+/ {};
+
+#endif
+-- cairo --
+if x { y("a\n", 1.5) } // c
+-- cpon --
+<"foo":"bar", 1:<2:"baz">"baz">1
+-- odin --
+package main
+
+import "core:fmt"
+
+main :: proc() {
+	x: int = 5 // note
+	fmt.println("a\n", x)
+}
+-- meson --
+command = [
+	sh, '-c', '@0@ <@INPUT@ >@1@'.format(scdoc_prog.path(), output)
+]
+-- ssh_client_config --
+Host example.com
+  forWARdX11 no
+-- scheme --
+'sym
+`(1 ,2 ,@3 . 4)
+-- v --
+// comment
+[unsafe; other]
+pub fn C.foo[T, U, ](foo string, age ...int) !(int, string, ) {}
+-- verilog --
+module mod ();
+  wire a, b, c;
+  wire ddd;
+  reg ee;
+  logic [3:0] fff;
+  my_type_t t1, t2;
+endmodule
+-- systemverilog --
+if x { y("a\n", 1.5) } // c
+-- edoc --
+{@link erlang:min/2}
+-- jsdoc --
+/**
+ * @param {number} [foo=1]
+ * @param {number} [foo=[1, 2]]
+ */
+-- openscad --
+vec = [false, true, false];
+echo(!vec[0], !vec.x);
+echo(vec.a);
+-- prisma --
+model User {
+  id         Number                   @id @default(sequence(maxValue: 4294967295))
+  circle     Unsupported("circle")?   @default(dbgenerated("'<(10,4),11>'::circle"))
+}
+-- clojure --
+`#{:i ~@(list :j :k)}
+-- starlark --
+lambda b, c: d("e" % f)
+lambda: True
+lambda a, b = c, *d, **e: a
+lambda (a, b): (a, b)
+-- elvish --
+nop [a b][0 1] [&a=lorem &b=ipsum][a b] $list[(put 1)] $list[$indices] $list[0][0]
+-- fortran --
+program test
+  b = A(@[3,5])       ! Array element, equivalent to A(3, 5)
+  b = A(6, @[3,5], 1) ! Array element, equivalent to A(6, 3, 5, 1)
+  b = A(@V1, :, @V2)  ! Rank-one array section, the rank of A being
+                      ! SIZE (V1) + 1 + SIZE (V2).
+  b = A(@[3,5]:[9,10]:[2,3]) ! Equivalent to A(3:9:2, 5:10:3)
+  b = A(@[3,5]:[9,10]:2) ! Equivalent to A(3:9:2, 5:10:2)
+  b = A(@[3,5]:[9,10]) ! Equivalent to A(3:9, 5:10)
+end program test
+-- ungrammar --
+FieldList =
+  '{' Field* '}'
+
+Field:
+  Name ':' Type ','?
+-- dot --
+graph {
+  abc:n
+  abc : n : w
+  abc : "str"
+  abc : 1 : <a>
+}
+-- cue --
+b: base64.Encode(null, "foo")
+s: close({
+	let X = len(["a", "b", "c"])
+})
+-- slang --
+int myGenericMethod<T: IFoo>(T arg)
+{
+    return arg.myMethod(1.0);
+}
+-- slint --
+( if x { y("a\n", 1.5) } // c
+ # x
+foo = define (f x) (+ x 1))
+-- task --
+(define (f x) (+ x 1))
+-- xit --
+Group
+[ ] ! open task #tag -> 2024-01-31
+[x] done
+[@] ongoing
+[~] obsolete
+-- esdl --
+module default {
+    type User {
+        required username: str;
+        index on (.username);
+    }
+}
+-- pascal --
+generic procedure a<b>(c: b); forward;
+
+generic procedure a<b,c>.d<e>.Main<f>;
+begin
+end;
+-- sml --
+(define (f x) (+ x 1))
+-- jsonnet --
+{
+  ['item' + i](v): i + v
+  for i in std.range(0,10)
+}
+-- ada --
+package P is
+   type B is array (Natural range <>) of Boolean;
+   V : constant B := (1 .. 2 => False);
+end P;
+-- astro --
+---
+let x = `
+---
+${`
+---
+`}
+---
+`;
+---
+<!-- Some basic tests -->
+<MyCustomElement someattr={(function() { return someexpr(like + this); })()}>
+    { 
+        someOtherExpr(null)
+    }
+</MyCustomElement>
+{ "should also work at top level" }
+{ array.map(x => <p> should also support JSX </p>) }
+-- bass --
+^:foo 123
+^:foo ^{:indent true} "hello"
+-- wat --
+if x { y("a\n", 1.5) } // c
+-- wast --
+;; module 0
+(module $m0
+  (type " "log" $t (func (result i32)))
+  (import "console" "log" (func $log (param i32)))
+  (func $f (loop (result i32)))
+  (export "f" (func $f)))
+
+;; module 1
+(module $m1
+  (type $t (func (result i32)))
+  (import "console" "log" (func $log (param i32)))
+  (func $f (loop (result i32)))
+  (export "f" (func $f)))
+
+(register "foo" $m2)
+
+(invoke "eq" (f32.const -0x0p+0) (f32.const -0x0p+0))
+-- d --
+void f() {
+	for (int i = 100; i != 0; i--, ++x) {}
+}
+-- vhs --
+Set FontFamily "Menlo"
+Set FontSize 32
+Output ./renders/gum.ascii
+Output ./renders/gum.gif
+
+Type "gum filter --no-limit --height 5"
+Enter
+Sleep 1s
+Tab@500ms 4
+Sleep 1s
+Up 3
+Sleep 500ms
+Enter
+Sleep 1s
+-- kdl --
+node 1 1.0 1.0E+10 1.0E-10 1 7 2 "arg" "arg\\\\" true false null
+-- xml --
+<?xml version='1.0' encoding='utf8' standalone="no"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+-- dtd --
+<!ELEMENT tag (#PCDATA)>
+<!-- This is a test comment -->
+<!ATTLIST tag tagname CDATA #REQUIRED>
+-- wit --
+interface foo {
+    flags permissions {
+        read,
+        write,
+        exec,
+    }
+}
+-- env --
+echo ${a[1 + 2]}
+
+echo ${b[1234 % 2]}
+
+${words[++counter]}
+
+${array[(($number+1))]}
+
+${array[((number+1))]}
+-- systemd --
+# leading comment
+a=b
+# another comment
+[section]
+c=d
+-- ini --
+# leading comment
+a=b
+# another comment
+[section]
+c=d
+-- inko --
+1 + 2 as A
+1 as A as B
+1 as A or 2 as B
+1 as A and 2 as B
+1 as A[ref B]
+1 as A[mut B]
+1 as A[uni B]
+-- bicep --
+var foo = {
+  name: 'hello'
+  location: true
+}
+-- qml --
+import QtQml
+
+@Foo {}
+@Bar {}
+@Baz.Nested.Name {}
+QtObject {
+    @Foo {}
+    @Bar {}
+    OtObject {}
+}
+-- mermaid --
+stateDiagram-v2
+    State1: The state with a note
+    %% note right of State1
+    %%     Important information! You can write
+    %%     notes.
+    %% end note
+    State1 --> State2
+    note left of State2 : This is the note to the left.
+-- matlab --
+f(1:a-((1+(b>1))*c))
+f((1:10)')
+f((1:10).')
+f(+(1:10))
+f(-(1:10))
+f(~(1:10))
+f(a&&b)
+-- ponylang --
+primitive Foo
+  fun foo() =>
+    Promises[A].join(
+      [this]
+        .> concat(ps)
+        .values())
+-- dhall --
+  λ(x : Bool)
+→ λ(x : Bool)
+→ { example0 = 0xFF
+  , example1 = -0x1A10
+  , example2 = x@0x01
+  }
+-- sage --
+lambda b, c: d("e" % f)
+lambda: True
+lambda a, b = c, *d, **e: a
+lambda (a, b): (a, b)
+-- msbuild --
+<?xml version='1.0' encoding='utf8' standalone="no"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+-- pem --
+-----BEGIN FOO-----
+MIICLDCCAdKgAwIBAgIBADAKBggqhkEGjOPQQDAjB9MQswCQYDVQQGEwJCRTEPMA0G
+-----END FOO-----
+-----BEGIN BAR-----
+MIICLDCCAdKgAwIBAgIBADAKBggqhkjOPQQDAjB9MQswCQYDVQQGEwJCRTEPMA0G
+-----E
+-- passwd --
+/* a */ "b" 'c' `d`
+	x: y;
+-- hosts --
+a b="c,">a\n", 1.5) } // c
+ # x
+foo = bar
+ (defind</a>`
+-- uxntal --
+[]
+
+[#10 "a
+
+]
+
+@Console [ &vector $2 &read ]
+-- yuck --
+if x { y("a\n", 1.5) } // c
+-- prql --
+from_text format: csv """
+a,b,c
+1,2,3
+4,5,6
+"""
+derive {
+    d = b + c,
+    answer = 20 * 2 + 2,
+}
+-- po --
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"POT-Creation-Date: 2019-11-21 11:26+0800\n"
+"PO-Revision-Date: 2023-02-15 11:47+0800\n"
+"Last-Translator: \n"
+"Language-Team: \n"
+"Language: zh\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Generator: Poedit 3.2.2\n"
+"X-Poedit-Basepath: .\n"
+
+msgid "menu"
+msgstr ""
+"菜单\n"
+"菜单2"
+
+# test
+#| test
+#: modules/user/views_handler_filter_user_name.inc:112
+msgid "Unable to find user: @users"
+msgid_plu/ral "Unable to find users: @users"
+msgstr[0] "Benutzer konnte nicht gefunden werden: @users"
+msgstr[1] "Benutzer konnten nicht gefunden werden: @users"
+
+#, c-format
+msgid "One file removed"
+msgid_plural "%d files removed"
+msgstr[0] "%d slikaid "menu je uklonjena"
+msgstr[1] "%d datoteke uklonjenih"
+msgstr[2] "%d slika uklonjenih"
+-- nasm --
+if x { y("a\n", 1.5) } // c
+-- rst --
+Some text:
+
+- *a*
+- **b**
+- `c`
+-- capnp --
+interface TestImplicitMethodParams {
+  call @0 [T, U] (foo :T, bar :U) -> TestGenerics(T, U);
+}
+-- smithy --
+$version: "2"
+namespace example.weather
+
+/// Provides weather forecasts.
+/// Triple slash comments attach documentation to shapes.
+service Weather {
+    version: "2006-03-01"
+}
+-- hdl --
+if x { y("a\n", 1.5) } // c
+-- vhdl --
+entity Full_Adder is
+  port (X, Y, Cin: in Bit; Cout, Sum: out Bit);
+end Full_Adder;
+-- rego --
+package test.block
+
+f(x) := "A" if { x >= 70; x < 80 }
+-- nim --
+block: 10u32
+
+block named: echo foo; echo bar
+
+block:
+  let x = 10
+
+  foo(10)
+
+let y = block:
+  100
+-- hurl --
+POST https://example.org/upload
+[MultipartFormData]
+field1: value1
+field2: file,example.txt;
+# One can specify the file content type:
+field3: file,example.zip; application/zip
+-- markdoc --
+{% foo=[1, 2, {bar: "baz", test: [1, 2, 3]}] %}
+-- opencl --
+if x { y("a\n", 1.5) } // c
+-- just --
+[cache(extra = some + expression())]
+r:
+
+[cache(inputs = ["lib.c", "main.c"])]
+r:
+-- gn --
+assert(true)
+
+foo = []
+
+if (blah == bar) {
+  foo += ["baz"]
+  test("foobar") {
+    sources = foo
+  }
+}
+-- forth --
+: simple 1 + ;
+
+: fib ( n -- fib )
+  0 1 rot 0 ?do  over + swap  loop drop ;
+-- fsharp --
+module M
+
+type T = T of string with
+    static member (+)(s, s') = s + s'
+
+let str1 = "a" + "b"
+-- t32 --
+Var.set vdblarray[2..4][(i-1)..(i+1)]
+Var.ASSIGN \string_array[4..5]="element2"
+Var.set flags[5..9]==0
+-- webc --
+<form><img src="something.png"><br><input type=submit value=Ok /></form>
+-- typst --
+$ op("custom",
+     limits: #true)_(n->oo) n $
+-- jjconfig --
+str1 = "I'm a string."
+str2 = "You can \"quote\" me."
+str3 = "Name\tJos\u00E9\nLoc\tSF."
+-- jjdescription --
+J
+
+A
+
+JJ
+
+JA
+
+AA
+
+JJ;
+
+JJ; Text
+
+JJ:
+
+JJJ:
+-- jjrevset --
+if x { y("a\n", 1.5) } // c
+-- jjtemplate --
+if x { y("a\n", 1.5) } // c
+-- miseconfig --
+str1 = "I'm a string."
+str2 = "You can \"quote\" me."
+str3 = "Name\tJos\u00E9\nLoc\tSF."
+-- jq --
+( if x { y("a\n", 1.5) } // c
+ # x
+foo = define (f x) (+ x 1))
+-- unison --
+(Numeric.>=) : Numeric -> Numeric -> Boolean
+(Numeric.>=) = todo "implement"
+-- todotxt --
+2022-01-01 This is a task
+-- strace --
+215170 <... wait4 resumed>[{WIFSIGNALED(s) && WTERMSIG(s) == SIGINT}], 0, NULL) = 215171
+-- gemini --
+# Title
+text
+=> gemini://example.com/ A link
+* item
+> quote
+```go
+x := 1
+```
+-- agda --
+record Pair (A B : Set) : Set where
+    -- part of the directives
+    instance
+        constructor _,_
+    -- NOT part of the directives
+    instance
+        a = b
+-- templ --
+package main
+
+func Foo() string { return "foo" }
+
+templ Test() {
+	<div foo={Foo() + "bar"}></div>
+}
+-- dbml --
+Table core.user as U { /* Day la comment
+  cha can co gi het
+*/
+  Note: '''
+    This is a block string
+    This string can spans over multiple lines.
+    `now()`
+  '''
+}
+-- bitbake --
+inherit foo
+FOO = "initial"
+
+FOO += "val"
+
+FOO:append = " val"
+-- log --
+Fatal
+Error
+Warn
+Info
+Debug
+Trace
+-- hoon --
+"""
+{(scow %p our)}
+{<@ud>}
+"""
+-- hocon --
+[
+  345,
+  10.1,
+  10,
+  -10,
+  null,
+  true,
+  false,
+  { "stuff": "good" }
+]
+-- koka --
+if.5) } // c
+ # x
+foo = bar
+ (define (f x) x { y("a\n", 1.5) } // c
+-- tolk --
+fun main() {
+    f;
+    f<int>;
+    f<int?>();
+    obj.f;
+    obj.f<T>;
+    obj.f<slice>();
+}
+-- tact --
+/* Function/method calls     @reference.call */
+
+extends fun callRef(self: String) {
+    staticFun();
+    // <- reference.call
+
+    self.toInt();
+    //   ^ reference.call
+}
+
+
+/* Class reference           @reference.class */
+
+fun classRef() {
+    EmptyMessage {};
+    // <- @reference.class
+}
+-- pkl --
+import "pkl:test"
+
+open class Person {
+  names: List<String>(!isEmpty)
+}
+
+// property default value fails property type check
+pigeon = new Person {}
+-- groovy --
+for (int x = 0, y = 0; x + y < 10; x++, y *= 2) {
+  println("hello!")
+}
+-- fidl --
+library this_is_library;
+
+type Struct = struct {
+  server_socket zx.Handle:<SOCKET, IO | WAIT>;
+};
+-- powershell --
+function Test
+{
+    [OutputType([Hashtable])]
+    param(
+        [ValidateScript({($_ -is [Reflection.Emit.ModuleBuilder]) -or ($_ -is [Reflection.Assembly])})]
+        [String]
+        $Name
+    )
+}
+-- ld --
+/* Default linker script, for normal executables.  */
+OUTPUT_FORMAT"elf32-littlearc", "elf32-bigarc",
+              "elf32-littlearc")
+
+OUTPUT_ARCH(arc)
+ENTRY(__start)
+
+SECTIONS
+{
+  /* Read-only sections, merged into text segment: */
+  PROVIDE (__start = 0x10000);
+  . = 0x10000 + SIZEOF_HEADERS;
+
+  .text           : {*(.text .stub .text.*)} =0
+  .tdata          : {.tdata = .; *(.tdata .tdata.* .gnu.linkonce.td.*) }
+}
+-- hy --
+'sym
+`(1 ,2 ,@3 . 4)
+-- hyprlang --
+boolean = true
+number = 1.2
+vec2 = 1 2
+string = hyprland
+color_hex = 0xffffff
+color_rgb = rgb(000fff)
+color_rgb2 = rgb(122, 176, 91, 0.1)
+gradient = rgb(000fff) 0xfff000 45deg
+mod = SUPER
+variable = $variable
+keyword = str, 1, 4, true
+-- tcl --
+proc foo {arg1 arg2} {
+    echo "hello"
+    echo "word$hi \$bye word"
+}
+-- supercollider --
+(
+	f = {|a1, a2, a3| [a1,a2,a3].postln};
+	f.value(*[2,3,4])
+)
+-- rpmspec --
+%if (0%{?fedora} || 0%{?rhel} > 7)
+BuildRequires:  foo
+%endif
+-- pkgbuild --
+echo ${a[1 + 2]}
+
+echo ${b[1234 % 2]}
+
+${words[++counter]}
+
+${array[(($number+1))]}
+
+${array[((number+1))]}
+-- helm --
+{{with $x := "output"}}{{$x | printf "%q"}}{{end}}
+-- glimmer --
+<div {{on 'click' this.whatever}}></div>
+-- ohm --
+G {
+  RuleDefinition <form1, form2> ( description ... ) = ".\x20"
+}
+-- earthfile --
+VERSION 0.8
+FROM alpine:3.18
+
+WORKDIR /example-static
+
+html:
+  COPY index.html ./
+  SAVE ARTIFACT index.html
+-- adl --
+@A [
+  345,
+  10.1,
+  10,
+  -10,
+  null,
+  true,
+  false,
+  { "stuff": "good" }
+] module a.d.c {};
+-- ldif --
+dn: CN=Jane\, Smith, OU=Accounting, DC=example, DC=com
+changetype: modify
+replace: employeeNumber
+employeeNumber: 76543
+-
+-- xtc --
+; TODO: create an actual test suite of thi
+s mess
+P_INDICES [0] TEST     
+P_DAB BRUH BRTU2    
+;Port : 1/2 rest of a comment that has nothing to do here ...
+0/3 P_STATUS 0.0.0.0    
+9/1
+; azdazd a adz  
+; A comment
+-- move --
+module 0x42::test {
+    struct Positional()
+    struct Positional2() has copy;
+}
+-- pest --
+grammar_rules = _{ SOI ~ grammar_doc* ~ grammar_rule* ~ EOI }
+-- elisp --
+'foo
+#'bar
+'(x ,y ,@z)
+-- gjs --
+({a, b: c.d, ...e[f]} = object);
+let {a, b, ...c} = object;
+const {a, b: {c, d}} = object;
+-- gts --
+export interface Foo {
+  export function OrderedMap<K, V>(iter: Iterable.Keyed<K, V>): OrderedMap<K, V>;
+}
+-- gherkin --
+Feature: This is a feature
+  Scenario: This is a scenario
+    Given this is a given step
+	  """
+	  this is text
+      it is multiline
+	  """
+	When this is a when step
+    Then this is a then step
+-- thrift --
+namespace java tutorial
+namespace py tutorial
+
+typedef i32 int // We can use typedef to get pretty names for the types we are using
+service MultiplicationService {
+    int multiply(1:int n1, 2:int n2),
+}
+-- circom --
+template test(){
+  var tmp = ((2 + 2) * t.in + 1 % q.in[0]) << 2;
+}
+-- snakemake --
+lambda b, c: d("e" % f)
+lambda: True
+lambda a, b = c, *d, **e: a
+lambda (a, b): (a, b)
+-- cylc --
+[scheduling]
+    [[graph]]
+        R1 = my_task
+        P1 = my_task[ {{recurrence}} ] => my_task
+-- quint --
+def _ = and {
+  val coins = GetAllBalances(addr)
+  coins.forall(denom => denom > 0),
+}
+ 
+-- spade --
+pipeline(10) x(clk: clk) -> bool {
+        let x = 0;
+    reg;
+        true
+}
+-- amber --
+if x { y("a\n", 1.5) } // c
+-- koto --
+match foo
+  'hello' then 0
+  other if other > 1 then 1
+  1 or -1 then 2
+  x, y: String then x + y
+  else 2
+-- gpr --
+abstract project Hello_World is
+end Hello_World;
+-- vento --
+{{ if test }}
+{{}}
+{{ }}
+{{> javascriptCode() }}
+{{-> javascriptCode() }}
+{{> javascriptCode() -}}
+
+{{ JSON.parse({ hello: "world" }) }}
+-- codeql --
+module PModule<supplyInt/0 s1, SupplyInt S2> {
+  int foo() { result = s1() + S2::get() }
+}
+-- gren --
+test listList =
+    when listList is
+        a :: b :: _ ->
+            let
+                product : Float
+                product =
+                    a + b
+            in
+            product
+
+        _ ->
+            0
+-- ghostty --
+keybind = ctrl+shift+physical:a=foo:BAR
+-- tera --
+{# note #}
+<ul>{% for a in items | sort %}
+<li>{{ a.name | upper }}</li>{% endfor %}</ul>
+{% if x == 1 %}y{% endif %}
+-- fga --
+module test
+
+extend type user
+  relations
+    define example: test
+-- csv --
+if x { y("a\n", 1.5) } // c
+-- yara --
+import "math"
+
+private global rule test: tag1 {
+  strings:
+    $helo = "hello world"
+  condition:
+    all of them
+}
+
+private rule test2: tag2 tag3 tag0 {
+  strings:
+    $hello = "hello world"
+    $ = "test"
+    $ = "test2"
+    $ = "test3"
+  condition:
+    filesize > 1MB and all of them
+}
+
+private rule test3: tag4 tag5 {
+  strings:
+    $hello = "hello world"
+    $test = "test"
+    $ = "test2"
+    $ = "test3"
+  condition:
+    filesize > 2MB and any of them
+}
+-- ink --
+== function say_yes_to_everything
+	~ return true
+
+== function lerp(a, b, k)
+	~ return ((b - a) * k) + a
+
+== and_now_for_some_content
+~ x = lerp(2, 8, 0.3)
+
+*	{say_yes_to_everything()} 'Yes.'
+-- sourcepawn --
+void foo() {
+    int i, ii;
+    char bar[10];
+    i + 1, ii += 1;
+    bar[1] = '\x0';
+}
+-- vim --
+let function_100 = {->'hi'}
+echo function_{GetPercentage()->{p-> p*100}()}()
+-- tlaplus --
+---- MODULE Test ----
+COROLLARY TRUE
+PROOF <1>a QED BY <1>a!<<!>>!3!(x, y)!:!@, <1>a!<<!>>!3!(x, y)!:!@
+====
+-- werk --
+default target = "bar"
+
+build "bar" {
+    from "foo"
+    run {
+        copy "{in}" to "{out}"
+    }
+}
+
+#!file foo=hello
+#!assert-file bar=hello
+-- debian --
+# Comment
+Source: sudo
+-- pug --
+:filter(
+  attr=true',
+  [angular.style]='"false"'
+)
+  content
+    content
+    content
+  content
+
+tag
+-- dunstrc --
+[global] ignored    ix_regex = true
+	color = "#FFFFFF" # comment
+    
+    [a]
+  fdsa =
+-- rust-format-args --
+uhm {:<10} | pi: {:.2} | hex: {:x} | padded: {:0>8}
+-- rust-format-args-macro --
+mod macos_only {
+  #![cfg(target_os = "macos")]
+}
+
+match ty {
+    #![cfg_attr(all(test, exhaustive), deny(non_exhaustive_omitted_patterns))]
+    syn::Type::Array(ty) => self.visit_type(&ty.elem),
+}
+-- clarity --
+(define-private (foo (bar (response { baz: <luu> } principal)))
+  true)
+-- alloy --
+log_level = "WARN"
+replicas = 5
+isProd = true
+-- luau --
+@[deprecated "Please use destroy() instead."]
+local function remove(x)
+  x.Parent = nil
+end
+-- caddyfile --
+*.example.com
+
+@test {
+	host test.example.com
+}
+
+reverse_proxy @test 127.0.0.1
+-- properties --
+remote.host=quarkus.io
+# <- @definition.property
+callable.url=https://${remote.host}/
+#                      ^^^^^^^^^^^ @reference.property
+application.host=${HOST:${remote.host}}
+#                  ^^^^ @reference.property
+#                         ^^^^^^^^^^^ @reference.property
+-- robots.txt --
+User-agent: *
+Disallow: /admin/
+Disallow: /private.html
+Allow: /public.html
+Crawl-delay: 5
+Sitemap: https://www.example.com/sitemap.xml
+
+# This is a comment explaining the robots.txt file.
+-- pip-requirements --
+numpy==1.0 # comment
+-- kconfig --
+if x { y("a\n", 1.5) } // c
+-- doxyfile --
+# foo
+  # bar
+_ = YES
+    # zir
+-- cross-config --
+str1 = "I'm a string."
+str2 = "You can \"quote\" me."
+str3 = "Name\tJos\u00E9\nLoc\tSF."
+-- git-cliff-config --
+str1 = "I'm a string."
+str2 = "You can \"quote\" me."
+str3 = "Name\tJos\u00E9\nLoc\tSF."
+-- cython --
+lambda b, c: d("e" % f)
+lambda: True
+lambda a, b = c, *d, **e: a
+lambda (a, b): (a, b)
+-- strictdoc --
+[DOCUMENT]
+MID: c2d4542d5f1741c88dfcb4f68ad7dcbd
+TITLE: User Guide
+UID: SDOC_UG
+VERSION: Git commit: @GIT_VERSION, Git branch: @GIT_BRANCH
+DATE: @GIT_COMMIT_DATETIME
+OPTIONS:
+  ENABLE_MID: True
+  VIEW_STYLE: Inline
+  NODE_IN_TOC: True
+METADATA:
+  KEY1: True
+  KEY2: True
+
+[GRAMMAR]
+ELEMENTS:
+- TAG: SECTION
+  PROPERTIES:
+    IS_COMPOSITE: True
+    PREFIX: None
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: MID
+    TYPE: String
+    REQUIRED: False
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: False
+  - TITLE: ASIL
+    TYPE: SingleChoice(A, B, C, D)
+    REQUIRED: True
+- TAG: TEXT
+  PROPERTIES:
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: MID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: File
+-- docker-bake --
+tpl6 = <<-EOF
+  %{ for a in f(b) ~}
+    ( %{~if a~} "true" %{~else~} "false" %{~endif~} )
+  %{ endfor ~}
+EOF
+-- gitlab-ci --
+- [ a, b ]
+- { a: b }
+- "a"
+- 'b'
+- c
+-- wikitext --
+{|
+| '''Bold text'''
+| ''Italic text''
+|-
+| [[Wikilink]]
+| [http://example.com External link]
+|}
+-- slisp --
+(ext open nil
+  ((path . string) (flags . integer) & (mode . integer))
+  "Open or create a file at PATH with FLAGS and MODE."
+  integer)
+-- nearley --
+a b="c,">a\n", 1.5) } // c
+ # x
+foo = bar
+ (defind</a>`
+-- kcl --
+fn planeOf(
+  /// Docstring
+  @(includeInSnippet = true)
+  @solid: Solid,
+) {}
+-- haxe --
+function stuff(y:Array<String> = null) {
+  y = ["a", "b"];
+}
+-- basic --
+10 IF X > 5 THEN GOTO 30
+20 PRINT "SMALL"
+30 END
+-- freebasic --
+FUNCTION add(a AS INTEGER, b AS INTEGER) AS INTEGER
+    RETURN a + b
+END FUNCTION
+-- scfg --
+name "param" {
+	name param
+}
+-- sgf --
+(;FF[4]foo[bar]XPrivate[value])
+-- ripple --
+component App() {
+  let count = track(0);
+  <button onClick={() => @count += 1}>{'+'}</button>
+}
+-- woodpecker-ci --
+- [ a, b ]
+- { a: b }
+- "a"
+- 'b'
+- c
+-- chuck --
+adc => FFT fft => dac;
+// set the FFT to be of of size 2048 samples
+2048 => fft.size;
+
+while (true) {
+    // let 1024 samples pass
+    1024::samp => now;
+    // trigger the FFT computation on the last 2048 samples (the FFT size)
+    fft.upchuck();
+}
+-- klog --
+2020-01-01 (8h!)
+Summary line
+    2h30m Entry with #tag
+    8:00 - 10:00
+    -30m Lunch
+-- styx --
+(selector matchLabels) app>web
+-- tilt --
+lambda b, c: d("e" % f)
+lambda: True
+lambda a, b = c, *d, **e: a
+lambda (a, b): (a, b)
+-- gnuplot --
+do for [j=0:10:2] {
+    plot cos(j*x)
+    plot sin(j*x)
+}
+-- ebnf --
+if x { y("a\n", 1.5) } // c
+-- proverif --
+fun idec (bitstring, key): nat
+reduc forall x:nat, y:key; idec(ienc(x+1, y), y) = x.
+-- ptx --
+[[language]]
+name = "ptx"
+scope = "source.ptx"
+file-types = ["ptx"]
+language-server = { command = "", args = [] }  # No LSP server available yet, someone else can do that...
+roots = []
+auto-format = false
+
+[grammar]
+name = "ptx"
+source = { git = "https://codeberg.org/jer-gremlin/tree-sitter-ptx.git", rev = "WHATEVER LATEST IS..." }
+# or use the .so if you compile it from source, but DO make sure your .config/helix/grammars/ptx/*.scm etc are there (copy them from this repo)
+-- tql --
+if b == 42 {
+  c d
+  e f=g
+}
+-- moonbit --
+fn[X :
+T] f(a :
+Int) -> Unit {
+  T::{
+    a :
+    // c
+    b
+  }
+  a[1:
+  2]
+}
+-- concerto --
+namespace test
+concept Foo {
+  @description("Height (cm)")
+  o Double height range=[0.0,]
+}
+-- puppet --
+unless $facts['memory']['system']['totalbytes'] > 1073741824 {
+  $maxclient = 500
+}
+-- p --
+pure AllPos(s: seq[int]) : bool = forall (x: int) :: x > 0;
+-- xwiki --
+{{code language="java" other="field"}}
+System.out.println("Hello, World");
+{{/code}}
+-- varlink --
+interface a.b
+type A (a)
+-- metamath --
+th1 $p |- ph $= ( wph ax-1 ) ABCD $.
+-- batch --
+@echo off
+REM Simple batch script
+set "NAME=World"
+echo Hello %NAME%

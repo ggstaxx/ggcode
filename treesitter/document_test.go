@@ -1,0 +1,139 @@
+package treesitter
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ggstaxx/ggcode/syntax"
+)
+
+var (
+	sessionTime = flag.Duration("sessiontime", 500*time.Millisecond, "time limit of TestSessionUpdates for each language")
+	sessionSeed = flag.Uint64("sessionseed", 1, "seed for TestSessionUpdates")
+)
+
+// texts returns HIGHLIGHT_CORPUS/LANG/*.src or a sample.
+func texts(key string) []string {
+	out := []string{strings.Repeat(samples[key], 3)}
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("HIGHLIGHT_CORPUS"), key, "*.src"))
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && len(b) > 0 && len(b) < 20000 {
+			out = append(out, string(b))
+		}
+	}
+	return out
+}
+
+// TestSessionUpdates checks that a session finds the same highlights after a
+// series of changes as when the text is highlighted from scratch, also when
+// some updates fail.
+func TestSessionUpdates(t *testing.T) {
+	ctx := context.Background()
+	for id := range langCount {
+		key := catalog[id].Key
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			e := NewEngine(WithTimeout(0), WithStepBudget(1e7), WithWorkers(1))
+			defer e.Close()
+			failing := NewEngine(WithTimeout(0), WithStepBudget(3000), WithWorkers(1))
+			defer failing.Close()
+			r := rand.New(rand.NewPCG(*sessionSeed, 7))
+			sources := texts(key)
+			updates, failures := 0, 0
+			for limit := time.Now().Add(*sessionTime); time.Now().Before(limit); {
+				src := sources[r.IntN(len(sources))]
+				s := &tsSession{engine: e, doc: document{lang: id}}
+				for range 15 {
+					if r.IntN(4) == 0 {
+						s.engine = failing
+						if _, err := s.Update(ctx, syntax.String(src), nil); errors.Is(err, ErrStepLimit) {
+							failures++
+						} else if err != nil {
+							t.Fatal(err)
+						}
+						s.engine = e
+						if r.IntN(2) == 0 {
+							from := r.IntN(len(src) + 1)
+							src = src[:from] + "x" + src[from:]
+						}
+					}
+					got, err := s.Update(ctx, syntax.String(src), nil)
+					want, err2 := e.highlightWithLang(ctx, id, src, 0, len(src), 0)
+					if err != nil || err2 != nil {
+						if errors.Is(err2, ErrStepLimit) {
+							break
+						}
+						t.Fatal(err, err2)
+					}
+					updates++
+					if spans := got.Spans(nil, 0, len(src)); !slices.Equal(spans, want) {
+						i := 0
+						for i < min(len(spans), len(want)) && spans[i] == want[i] {
+							i++
+						}
+						t.Fatalf("%q:\ngot  %v\nwant %v", src, spans[i:min(len(spans), i+3)], want[i:min(len(want), i+3)])
+					}
+					from := r.IntN(len(src) + 1)
+					to := min(len(src), from+r.IntN(2)*r.IntN(30))
+					o := sources[r.IntN(len(sources))]
+					k := r.IntN(len(o) + 1)
+					insert := o[k:min(len(o), k+r.IntN(2)*r.IntN(40))]
+					if r.IntN(2) == 0 {
+						insert = []string{"x", " ", "\n", "\"", "`", "{", ")", "/*", "```\n", "<", "\n\n", "*", "\xff"}[r.IntN(13)]
+					}
+					src = src[:from] + insert + src[to:]
+				}
+			}
+			t.Logf("%d updates, %d failures", updates, failures)
+		})
+	}
+}
+
+// TestSessionKeepsLittle checks that a text that never changes costs no more
+// than its highlights.
+func TestSessionKeepsLittle(t *testing.T) {
+	e := NewEngine()
+	defer e.Close()
+	s := &tsSession{engine: e, doc: document{lang: LangGo}}
+	for range 2 {
+		if _, err := s.Update(context.Background(), syntax.String(samples["go"]), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.doc.parsed != nil {
+		t.Error("the syntax tree is kept")
+	}
+}
+
+func BenchmarkSession(b *testing.B) {
+	for _, key := range []string{"go", "rust", "typescript", "json", "markdown"} {
+		id := slices.IndexFunc(catalog[:], func(c LanguageConfig) bool { return c.Key == key })
+		src := strings.Repeat(samples[key], 100_000/len(samples[key]))
+		at := strings.Index(src[len(src)/2:], "\n") + len(src)/2
+		texts := []syntax.Text{syntax.String(src), syntax.String(src[:at] + "\n" + src[at:])}
+		e := NewEngine()
+		for name, edit := range map[string]bool{"open": false, "type": true} {
+			b.Run(key+"/"+name, func(b *testing.B) {
+				b.SetBytes(int64(len(src)))
+				b.ReportAllocs()
+				s := &tsSession{engine: e, doc: document{lang: LanguageID(id)}}
+				for i := range b.N {
+					if !edit {
+						s.doc = document{lang: LanguageID(id)}
+					}
+					if _, err := s.Update(context.Background(), texts[i%2], nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

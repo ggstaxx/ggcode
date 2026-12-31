@@ -1,0 +1,356 @@
+package treesitter
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
+)
+
+// document is a text that changes. It keeps what highlighting found out about
+// the last version in order to look only at what is different in the next. The
+// highlights are always those of the text as a whole.
+type document struct {
+	lang  LanguageID
+	src   string
+	spans []syntax.Span // of src, including injected languages
+	valid bool
+
+	// Most texts never change, so this is nil until one does.
+	parsed *parsed
+
+	// The parts in other languages, in order.
+	inner []*document
+}
+
+// parsed is the syntax tree of a document and the matches in it.
+type parsed struct {
+	parser lr.Parser
+	trees  [2]lr.Tree // trees[0] is the current one
+
+	captures   []rawCapture
+	injections []injectionRange
+	sorted     []rawCapture
+	spareCaps  []rawCapture
+	spareInjs  []injectionRange
+}
+
+// update highlights src. Which edits led to it does not matter: comparing the
+// texts takes next to no time.
+func (d *document) update(ctx context.Context, e *Engine, src string, depth int) error {
+	if d.valid && d.src == src {
+		return nil
+	}
+	w, err := e.acquireWorker(ctx)
+	if err != nil {
+		return err
+	}
+	first := !d.valid && d.parsed == nil
+	d.valid = false
+	var spans []syntax.Span
+	var injs []injectionRange
+	if first {
+		spans, injs, err = w.highlight(ctx, &e.cfg, d.lang, src, 0, len(src), depth < maxInjectionDepth)
+	} else {
+		if d.parsed == nil {
+			d.parsed = new(parsed)
+		}
+		spans, injs, err = w.highlightAgain(ctx, &e.cfg, d, src, depth < maxInjectionDepth)
+	}
+	e.releaseWorker(w)
+	if err != nil {
+		return err
+	}
+
+	parts := injectedParts(d.lang, injs, src, 0, len(src))
+	old := d.inner
+	d.inner = matchParts(old, parts)
+	var inner overlay
+	complete := true
+	for i, p := range parts {
+		sub := d.inner[i]
+		if !sub.valid {
+			text := p.text
+			if len(p.pieces) == 1 {
+				text = strings.Clone(text) // it must not keep the whole text alive
+			}
+			if err := sub.update(ctx, e, text, depth+1); err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return err
+				}
+				complete = false // leave it out, but try again next time
+				continue
+			}
+			complete = complete && sub.valid
+		}
+		spans = inner.add(spans, sub.spans, p.pieces)
+	}
+	d.src, d.spans, d.valid = src, syntax.NormalizeSpans(inner.flush(spans), len(src)), complete
+	return nil
+}
+
+// part is a text in another language inside of a text.
+type part struct {
+	lang   LanguageID
+	text   string
+	pieces []textRange // where the text comes from, in order
+}
+
+// offset returns the position in the part of a position in the outer text.
+func (p *part) offset(at int) int {
+	n := 0
+	for _, r := range p.pieces {
+		if at < r.end {
+			return n + max(0, at-r.start)
+		}
+		n += r.end - r.start
+	}
+	return n
+}
+
+// injectedParts returns the injections in src that overlap [from, to).
+func injectedParts(outer LanguageID, injs []injectionRange, src string, from, to int) []part {
+	var parts []part
+	var pieces []textRange // of all parts that are not combined
+	type key struct {
+		pattern int32
+		lang    LanguageID
+	}
+	var combined map[key]int
+	for _, inj := range injs {
+		if !inj.known || inj.lang == outer {
+			continue
+		}
+		if inj.combined {
+			k := key{inj.pattern, inj.lang}
+			i, ok := combined[k]
+			if !ok {
+				if combined == nil {
+					combined = map[key]int{}
+				}
+				i = len(parts)
+				combined[k] = i
+				parts = append(parts, part{lang: inj.lang})
+			}
+			parts[i].pieces = inj.appendPieces(parts[i].pieces, 0)
+			continue
+		}
+		if inj.start >= to || inj.end <= from {
+			continue
+		}
+		n := len(pieces)
+		if pieces = inj.appendPieces(pieces, n); len(pieces) > n {
+			parts = append(parts, part{lang: inj.lang, pieces: pieces[n:len(pieces):len(pieces)]})
+		}
+	}
+	for i := range parts {
+		p := &parts[i]
+		if len(p.pieces) == 1 {
+			p.text = src[p.pieces[0].start:p.pieces[0].end]
+			continue
+		}
+		var b strings.Builder
+		for _, r := range p.pieces {
+			b.WriteString(src[r.start:r.end])
+		}
+		p.text = b.String()
+	}
+	if combined != nil {
+		parts = slices.DeleteFunc(parts, func(p part) bool {
+			return p.text == "" || !slices.ContainsFunc(p.pieces, func(r textRange) bool { return r.start < to && r.end > from })
+		})
+	}
+	return parts
+}
+
+// appendPieces appends the range without its holes to pieces. Those from first
+// on belong to the same part and stay in order.
+func (r *injectionRange) appendPieces(pieces []textRange, first int) []textRange {
+	at := r.start
+	add := func(end int) {
+		if len(pieces) > first {
+			at = max(at, pieces[len(pieces)-1].end)
+		}
+		if at < end {
+			if n := len(pieces); n > first && pieces[n-1].end == at {
+				pieces[n-1].end = end
+			} else {
+				pieces = append(pieces, textRange{at, end})
+			}
+		}
+	}
+	for _, h := range r.holes {
+		add(r.start + h.start)
+		at = max(at, r.start+h.end)
+	}
+	add(r.end)
+	return pieces
+}
+
+// matchParts returns a document for each part: an old one with the same text
+// if possible, else one with a similar text, else a new one. All but the first
+// kind are invalid.
+func matchParts(old []*document, parts []part) []*document {
+	out := make([]*document, len(parts))
+	same := func(d *document, p part) bool { return d.valid && d.lang == p.lang && d.src == p.text }
+	from := 0
+	for from < min(len(old), len(parts)) && same(old[from], parts[from]) {
+		out[from] = old[from]
+		from++
+	}
+	end, endOld := len(parts), len(old)
+	for end > from && endOld > from && same(old[endOld-1], parts[end-1]) {
+		end--
+		endOld--
+		out[end] = old[endOld]
+	}
+	rest := old[from:endOld]
+	for i := from; i < end; i++ {
+		k := slices.IndexFunc(rest, func(d *document) bool { return d.lang == parts[i].lang })
+		if k < 0 {
+			out[i] = &document{lang: parts[i].lang}
+			continue
+		}
+		out[i], rest = rest[k], rest[k+1:]
+		if !same(out[i], parts[i]) {
+			out[i].stale()
+		}
+	}
+	return out
+}
+
+// stale marks a document whose text has changed.
+func (d *document) stale() {
+	if d.valid && d.parsed == nil {
+		d.parsed = new(parsed)
+	}
+	d.valid = false
+}
+
+// overlay collects the spans of injected languages, to be laid over those of
+// the outer one at once.
+type overlay struct {
+	spans []syntax.Span
+	end   int
+}
+
+// add adds the spans of a part that consists of the given pieces.
+func (o *overlay) add(outer, inner []syntax.Span, pieces []textRange) []syntax.Span {
+	if len(inner) == 0 {
+		return outer
+	}
+	if pieces[0].start < o.end {
+		// It overlaps an earlier one.
+		outer = o.flush(outer)
+		slices.SortFunc(outer, func(a, b syntax.Span) int { return a.Start - b.Start })
+	}
+	begin := 0 // of the piece, in the part
+	for _, s := range inner {
+		for {
+			r := pieces[0]
+			end := begin + r.end - r.start
+			if s.Start < end {
+				o.spans = append(o.spans, syntax.Span{Start: s.Start - begin + r.start, End: min(s.End, end) - begin + r.start, Token: s.Token})
+				if s.End <= end {
+					break
+				}
+				s.Start = end
+			}
+			begin, pieces = end, pieces[1:]
+		}
+	}
+	o.end = o.spans[len(o.spans)-1].End
+	return outer
+}
+
+// flush returns the spans in no particular order.
+func (o *overlay) flush(outer []syntax.Span) []syntax.Span {
+	if len(o.spans) == 0 {
+		return outer
+	}
+	outer = overlaySpans(outer, o.spans)
+	*o = overlay{}
+	return outer
+}
+
+// highlightAgain is highlight for a document that has been parsed before.
+func (w *worker) highlightAgain(ctx context.Context, cfg *engineConfig, d *document, src string, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	p := d.parsed
+	check := newCheck(ctx, cfg)
+	p.parser.Check, w.matcher.Check = check, check
+	parsing := true
+	defer func() {
+		p.parser.Check, w.matcher.Check = nil, nil
+		if r := recover(); r != nil {
+			*w = worker{}
+			parsing = false
+			spans, injs, err = nil, nil, trapError(d.lang, r)
+		}
+		if err != nil && !parsing {
+			// The tree and the matches do not belong together any more.
+			d.parsed = nil
+		}
+	}()
+
+	g := d.lang.grammar()
+	highlights, injections, err := g.queries(d.lang)
+	if err != nil {
+		return nil, nil, err
+	}
+	segments, err := p.parser.Update(g.load(), src, &p.trees[0], &p.trees[1])
+	if err != nil {
+		return nil, nil, err // the last tree is still there
+	}
+	parsing = false
+	p.trees[0], p.trees[1] = p.trees[1], p.trees[0]
+	tree := &p.trees[0]
+
+	captures := p.spareCaps[:0]
+	k := 0
+	err = w.run(highlights, tree, src, 0, len(src), segments, func(s lr.Segment) {
+		for k < len(p.captures) && p.captures[k].root < s.Old {
+			k++
+		}
+		for ; k < len(p.captures) && p.captures[k].root < s.Old+s.To-s.From; k++ {
+			c := p.captures[k]
+			c.start, c.end, c.root = c.start+s.Offset, c.end+s.Offset, c.root-s.Old+s.From
+			captures = append(captures, c)
+		}
+	}, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {
+		captures = highlights.appendCaptures(captures, caps, 0, len(src))
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	p.captures, p.spareCaps = captures, p.captures
+
+	if wantInjections && injections != nil {
+		injs = p.spareInjs[:0]
+		k := 0
+		err = w.run(injections, tree, src, 0, len(src), segments, func(s lr.Segment) {
+			for k < len(p.injections) && p.injections[k].root < s.Old {
+				k++
+			}
+			for ; k < len(p.injections) && p.injections[k].root < s.Old+s.To-s.From; k++ {
+				i := p.injections[k]
+				i.start, i.end, i.root = i.start+s.Offset, i.end+s.Offset, i.root-s.Old+s.From
+				injs = append(injs, i)
+			}
+		}, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
+			injs = injections.appendInjections(injs, pattern, root, caps, nodes, tree, src)
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		p.injections, p.spareInjs = injs, p.injections
+	}
+	p.sorted = append(p.sorted[:0], captures...)
+	slices.SortStableFunc(p.sorted, byPosition)
+	return resolveSpans(p.sorted, highlights.tokens), injs, nil
+}

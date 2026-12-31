@@ -1,24 +1,22 @@
 package treesitter
 
 import (
-	"bytes"
-	"container/heap"
-	"encoding/binary"
-	"fmt"
-	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/ggstaxx/ggcode/syntax"
-	"github.com/ggstaxx/ggcode/treesitter/internal/tswasm"
-	tsbase "github.com/ggstaxx/ggcode/treesitter/internal/tswasm/base"
+	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
+	"github.com/ironpark/ggrep/regexp"
 )
 
 type compiledQuery struct {
-	ptr      int32 // TSQuery*
 	names    []string
 	tokens   []syntax.Token
 	patterns []patternInfo
+
+	// Helix leaves the text of all child nodes out of an injection, unless
+	// the query says otherwise. The queries of the other languages are made
+	// for editors that only leave out named ones.
+	helix bool
 }
 
 type patternInfo struct {
@@ -53,94 +51,24 @@ type predArg struct {
 
 type rawCapture struct {
 	start, end int
-	index      int
-	pattern    int
+	index      int32
+	pattern    int32
+	root       uint32 // node of the tree where the match starts
 }
 
-type rawMatch struct {
-	pattern  int
-	captures []rawCapture
-}
-
+// injectionRange is a node whose text is in another language.
 type injectionRange struct {
-	language   string
+	language   string // as the query or the text calls it
+	lang       LanguageID
+	known      bool // whether there is such a language
+	combined   bool // with the others of the same pattern and language
+	pattern    int32
 	start, end int
+	holes      []textRange // relative to start; not part of it
+	root       uint32      // as in rawCapture
 }
 
-var queryErrorKinds = [...]string{"", "syntax", "node type", "field", "capture", "structure", "language"}
-
-func (w *tsWorker) compileQuery(langPtr int32, source string) (*compiledQuery, error) {
-	m := w.mod
-	srcPtr := w.allocCopy([]byte(source))
-	defer tswasm.ShimFree(m, srcPtr)
-	outPtr := tswasm.ShimMalloc(m, 8)
-	defer tswasm.ShimFree(m, outPtr)
-
-	qPtr := tswasm.ShimQueryNew(m, langPtr, srcPtr, int32(len(source)), outPtr)
-	if qPtr == 0 {
-		off := int(w.readUint32(outPtr))
-		code := int(w.readUint32(outPtr + 4))
-		kind := "unknown"
-		if code >= 0 && code < len(queryErrorKinds) {
-			kind = queryErrorKinds[code]
-		}
-		return nil, fmt.Errorf("query %s error at byte %d", kind, off)
-	}
-
-	q := &compiledQuery{ptr: qPtr}
-	if err := w.loadQueryMetadata(q); err != nil {
-		tswasm.ShimQueryDelete(m, qPtr)
-		return nil, err
-	}
-	return q, nil
-}
-
-func (w *tsWorker) loadQueryMetadata(q *compiledQuery) error {
-	m := w.mod
-	lenPtr := tswasm.ShimMalloc(m, 4)
-	defer tswasm.ShimFree(m, lenPtr)
-
-	readStr := func(fn func(*tsbase.Module, int32, int32, int32) int32, id uint32) string {
-		p := fn(m, q.ptr, int32(id), lenPtr)
-		n := w.readUint32(lenPtr)
-		return w.readString(p, n)
-	}
-
-	nCaps := int(tswasm.ShimQueryCaptureCount(m, q.ptr))
-	q.names = make([]string, nCaps)
-	q.tokens = make([]syntax.Token, nCaps)
-	for i := range nCaps {
-		name := readStr(tswasm.ShimQueryCaptureName, uint32(i))
-		q.names[i] = name
-		q.tokens[i] = syntax.MapCapture(name)
-	}
-
-	nPats := int(tswasm.ShimQueryPatternCount(m, q.ptr))
-	q.patterns = make([]patternInfo, nPats)
-	for pat := range nPats {
-		p := tswasm.ShimQueryPredicates(m, q.ptr, int32(pat), lenPtr)
-		steps := int(w.readUint32(lenPtr))
-		if steps == 0 || p == 0 {
-			continue
-		}
-		raw := bytes.Clone(tswasm.Memory(m)[p : int(p)+steps*8])
-		var args []predArg
-		for s := range steps {
-			typ := binary.LittleEndian.Uint32(raw[s*8:])
-			val := binary.LittleEndian.Uint32(raw[s*8+4:])
-			switch typ {
-			case 0: // TSQueryPredicateStepTypeDone
-				q.addPredicate(pat, args)
-				args = args[:0]
-			case 1: // TSQueryPredicateStepTypeCapture
-				args = append(args, predArg{capture: true, id: val})
-			case 2: // TSQueryPredicateStepTypeString
-				args = append(args, predArg{id: val, str: readStr(tswasm.ShimQueryStringValue, val)})
-			}
-		}
-	}
-	return nil
-}
+type textRange struct{ start, end int }
 
 func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
 	if len(args) == 0 || args[0].capture {
@@ -223,92 +151,58 @@ func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
 	pi.preds = append(pi.preds, p)
 }
 
-func (w *tsWorker) runMatches(q *compiledQuery, treePtr int32, src []byte, start, end int) []rawMatch {
-	m := w.mod
-	lenPtr := tswasm.ShimMalloc(m, 4)
-	defer tswasm.ShimFree(m, lenPtr)
-
-	bufPtr := tswasm.ShimQueryMatches(m, q.ptr, treePtr, int32(start), int32(end), int32(w.engine.cfg.matchLimit), lenPtr)
-	n := int(w.readUint32(lenPtr))
-	if n == 0 || bufPtr == 0 {
-		return nil
-	}
-	raw := tswasm.Memory(m)[bufPtr : int(bufPtr)+n*4]
-
-	var out []rawMatch
-	var caps []rawCapture
-	for i := 0; i+2 <= n; {
-		pat := int(binary.LittleEndian.Uint32(raw[i*4:]))
-		nc := int(binary.LittleEndian.Uint32(raw[(i+1)*4:]))
-		i += 2
-		if i+nc*3 > n {
-			break
-		}
-		caps = caps[:0]
-		for range nc {
-			caps = append(caps, rawCapture{
-				index:   int(binary.LittleEndian.Uint32(raw[i*4:])),
-				start:   int(binary.LittleEndian.Uint32(raw[(i+1)*4:])),
-				end:     int(binary.LittleEndian.Uint32(raw[(i+2)*4:])),
-				pattern: pat,
-			})
-			i += 3
-		}
-		if pat < len(q.patterns) && !q.patterns[pat].holds(caps, src) {
+// appendCaptures appends the captures of a match that highlight something in
+// [start, end).
+func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) []rawCapture {
+	for _, c := range caps {
+		if c.index < 0 || int(c.index) >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
 			continue
 		}
-		out = append(out, rawMatch{pattern: pat, captures: slices.Clone(caps)})
+		if c.end <= start || c.start >= end || c.end <= c.start {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }
 
-func (w *tsWorker) runCaptures(q *compiledQuery, treePtr int32, src []byte, start, end int) []rawCapture {
-	ms := w.runMatches(q, treePtr, src, start, end)
-	var out []rawCapture
-	for _, m := range ms {
-		for _, c := range m.captures {
-			if c.index < 0 || c.index >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
-				continue
-			}
-			if c.end <= start || c.start >= end || c.end <= c.start {
-				continue
-			}
-			out = append(out, c)
+// appendInjections appends the ranges that a match of an injection query
+// marks as being in another language. nodes has the nodes of caps.
+func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, root uint32, caps []rawCapture, nodes []lr.Capture, tree *lr.Tree, src string) []injectionRange {
+	props := q.patterns[pattern].props
+	spec := syntax.DocumentSpec{Language: props["injection.language"]}
+	for _, c := range caps {
+		if spec.Language != "" {
+			break
+		}
+		switch text := captureText(src, c); q.names[c.index] {
+		case "injection.language":
+			spec.Language = strings.TrimSpace(text)
+		case "injection.shebang":
+			spec.FirstLine = text
 		}
 	}
-	slices.SortStableFunc(out, byPosition)
-	return out
-}
-
-func (w *tsWorker) extractInjections(q *compiledQuery, treePtr int32, src []byte, start, end int) []injectionRange {
-	contentIdx := slices.Index(q.names, "injection.content")
-	if contentIdx < 0 {
-		return nil
+	if spec == (syntax.DocumentSpec{}) {
+		return out
 	}
-	langIdx := slices.Index(q.names, "injection.language")
-	ms := w.runMatches(q, treePtr, src, start, end)
-	var out []injectionRange
-	for _, m := range ms {
-		lang := ""
-		if m.pattern < len(q.patterns) {
-			lang = q.patterns[m.pattern].props["injection.language"]
+	cfg, known := Lookup(spec)
+	_, combined := props["injection.combined"]
+	_, all := props["injection.include-children"]
+	_, unnamed := props["injection.include-unnamed-children"]
+	for i, c := range caps {
+		if q.names[c.index] != "injection.content" || c.end <= c.start || c.end > len(src) {
+			continue
 		}
-		if lang == "" && langIdx >= 0 {
-			for _, c := range m.captures {
-				if c.index == langIdx {
-					lang = strings.TrimSpace(string(captureBytes(src, c)))
-					break
+		r := injectionRange{language: spec.Language, lang: cfg.ID, known: known, combined: combined, pattern: int32(pattern), start: c.start, end: c.end, root: root}
+		if !all {
+			n := nodes[i].Node
+			for k := n + 1; k < tree.Nodes[n].Next; k = tree.Nodes[k].Next {
+				if c := &tree.Nodes[k]; c.End > c.Start && (q.helix && !unnamed || c.Flags&lr.Named != 0) {
+					r.holes = append(r.holes, textRange{int(c.Start) - r.start, int(c.End) - r.start})
 				}
 			}
 		}
-		if lang == "" {
-			continue
-		}
-		for _, c := range m.captures {
-			if c.index == contentIdx && c.end > c.start && c.start >= 0 && c.end <= len(src) {
-				out = append(out, injectionRange{language: lang, start: c.start, end: c.end})
-			}
-		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -320,10 +214,10 @@ func byPosition(a, b rawCapture) int {
 	if a.end != b.end {
 		return b.end - a.end
 	}
-	return a.pattern - b.pattern
+	return int(a.pattern) - int(b.pattern)
 }
 
-func (p *patternInfo) holds(caps []rawCapture, src []byte) bool {
+func (p *patternInfo) holds(caps []rawCapture, src string) bool {
 	for i := range p.preds {
 		if !p.preds[i].holds(caps, src) {
 			return false
@@ -332,9 +226,9 @@ func (p *patternInfo) holds(caps []rawCapture, src []byte) bool {
 	return true
 }
 
-func captureBytes(src []byte, c rawCapture) []byte {
+func captureText(src string, c rawCapture) string {
 	if c.start < 0 || c.end > len(src) || c.start > c.end {
-		return nil
+		return ""
 	}
 	return src[c.start:c.end]
 }
@@ -342,18 +236,18 @@ func captureBytes(src []byte, c rawCapture) []byte {
 func nodesOf(caps []rawCapture, id uint32) []rawCapture {
 	var out []rawCapture
 	for _, c := range caps {
-		if c.index == int(id) {
+		if c.index == int32(id) {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
-func (p *predicate) holds(caps []rawCapture, src []byte) bool {
+func (p *predicate) holds(caps []rawCapture, src string) bool {
 	nodes := nodesOf(caps, p.capture)
 	if p.kind == predAnyOf {
 		for _, c := range nodes {
-			if p.set[string(captureBytes(src, c))] == p.neg {
+			if p.set[captureText(src, c)] == p.neg {
 				return false
 			}
 		}
@@ -367,14 +261,14 @@ func (p *predicate) holds(caps []rawCapture, src []byte) bool {
 		var ok bool
 		switch {
 		case p.kind == predMatch:
-			ok = p.re.Match(captureBytes(src, c))
+			ok = p.re.MatchString(captureText(src, c))
 		case p.other >= 0:
 			if i >= len(others) {
 				break
 			}
-			ok = bytes.Equal(captureBytes(src, c), captureBytes(src, others[i]))
+			ok = captureText(src, c) == captureText(src, others[i])
 		default:
-			ok = string(captureBytes(src, c)) == p.value
+			ok = captureText(src, c) == p.value
 		}
 		ok = ok != p.neg
 		if p.any && ok {
@@ -394,61 +288,45 @@ func resolveSpans(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
 	if len(caps) == 0 {
 		return nil
 	}
-	pts := make([]int, 0, len(caps)*2)
-	for _, c := range caps {
-		if c.end > c.start {
-			pts = append(pts, c.start, c.end)
-		}
-	}
-	if len(pts) < 2 {
-		return nil
-	}
-	slices.Sort(pts)
-	pts = slices.Compact(pts)
-
-	var out []syntax.Span
-	h := &activeHeap{}
-	j := 0
-	for k := 0; k+1 < len(pts); k++ {
-		a, b := pts[k], pts[k+1]
-		for j < len(caps) && caps[j].start <= a {
-			if caps[j].end > caps[j].start {
-				heap.Push(h, j)
+	out := make([]syntax.Span, 0, len(caps))
+	// The captures that have started, the latest last. Those that have ended
+	// are removed when they come to the top.
+	var open []int32
+	at := 0
+	advance := func(to int) {
+		for at < to {
+			if len(open) == 0 {
+				at = to
+				return
 			}
-			j++
+			c := &caps[open[len(open)-1]]
+			if c.end <= at {
+				open = open[:len(open)-1]
+				continue
+			}
+			end := min(c.end, to)
+			tok := syntax.TokenPlain
+			if c.index >= 0 && int(c.index) < len(tokens) {
+				tok = tokens[c.index]
+			}
+			if n := len(out); tok == syntax.TokenPlain {
+				// no span
+			} else if n > 0 && out[n-1].End == at && out[n-1].Token == tok {
+				out[n-1].End = end
+			} else {
+				out = append(out, syntax.Span{Start: at, End: end, Token: tok})
+			}
+			at = end
 		}
-		for h.Len() > 0 && caps[(*h)[0]].end <= a {
-			heap.Pop(h)
-		}
-		if h.Len() == 0 {
-			continue
-		}
-		w := caps[(*h)[0]]
-		tok := syntax.TokenPlain
-		if w.index >= 0 && w.index < len(tokens) {
-			tok = tokens[w.index]
-		}
-		if tok == syntax.TokenPlain {
-			continue
-		}
-		if n := len(out); n > 0 && out[n-1].End == a && out[n-1].Token == tok {
-			out[n-1].End = b
-			continue
-		}
-		out = append(out, syntax.Span{Start: a, End: b, Token: tok})
 	}
+	last := 0
+	for i := range caps {
+		if c := &caps[i]; c.end > c.start {
+			advance(c.start)
+			open = append(open, int32(i))
+			last = max(last, c.end)
+		}
+	}
+	advance(last)
 	return out
-}
-
-type activeHeap []int
-
-func (h activeHeap) Len() int           { return len(h) }
-func (h activeHeap) Less(i, j int) bool { return h[i] > h[j] }
-func (h activeHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *activeHeap) Push(x any)        { *h = append(*h, x.(int)) }
-func (h *activeHeap) Pop() any {
-	old := *h
-	x := old[len(old)-1]
-	*h = old[:len(old)-1]
-	return x
 }

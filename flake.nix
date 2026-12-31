@@ -59,40 +59,13 @@
               ./go.mod
               ./go.sum
               (lib.fileset.fileFilter (file: file.hasExt "go") ./.)
-              ./treesitter/internal/tswasm
-              ./treesitter/queries
+              ./treesitter
             ];
           };
 
-          vendorHash = "sha256-gih6BXeU5P87Srxm3zBoHJbAoClvk2jgpFLdknQwwL4=";
+          vendorHash = "sha256-zC9xOOSUGEkqE6coqP26SI7bbkSC44bOGhEqJaasSso=";
 
           env.CGO_ENABLED = 0;
-        };
-
-      # What transpiles the tree-sitter wasm to Go. nixpkgs does not have it,
-      # and no release has what treesitter/internal/tswasm was generated
-      # with: this is the commit after v0.9.1 that was.
-      wasm2go =
-        pkgs:
-        pkgs.buildGo127Module {
-          pname = "wasm2go";
-          version = "0.9.1-unstable-2026-12-29";
-
-          src = pkgs.fetchFromGitHub {
-            owner = "goccy";
-            repo = "wasm2go";
-            rev = "735abb92c193f507a0825d3d2f32bca4d1ba04ae";
-            hash = "sha256-/P8qOiWOEYP3/tjGn9eJUIsYhkB/6RTUsN9bMly3Htk=";
-          };
-
-          vendorHash = "sha256-lRqXK237ltDt+sfhkxyCBsGR+tVbv8xvQenriuadn5I=";
-
-          subPackages = [ "cmd/wasm2go" ];
-
-          # Upstream's CI runs them.
-          doCheck = false;
-
-          meta.mainProgram = "wasm2go";
         };
     in
     {
@@ -116,20 +89,15 @@
           LD_LIBRARY_PATH = lib.makeLibraryPath (runtimeLibraries pkgs);
         };
 
-        # `nix develop .#build`: what treesitter/internal/tsgen/build.sh
+        # `nix develop .#build`: what treesitter/internal/gen/build.sh
         # (go generate ./treesitter) runs.
         build = pkgs.mkShell {
           packages = with pkgs; [
             go_1_27
-            zig
-            python3
+            clang
             curl
-            (wasm2go pkgs)
+            git
           ];
-
-          # wasm2go builds for both amd64 and arm64 as it goes, and the
-          # shell's C compiler has only the one.
-          env.CGO_ENABLED = 0;
         };
       });
 

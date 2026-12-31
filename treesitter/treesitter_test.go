@@ -13,7 +13,7 @@ import (
 	"github.com/ggstaxx/ggcode/treesitter"
 )
 
-func TestAll18LanguagesHighlight(t *testing.T) {
+func TestLanguagesHighlight(t *testing.T) {
 	t.Parallel()
 	eng := treesitter.NewEngine(treesitter.WithWorkers(2))
 	t.Cleanup(func() { _ = eng.Close() })
@@ -74,9 +74,15 @@ func TestAll18LanguagesHighlight(t *testing.T) {
 	}
 
 	langs := treesitter.Languages()
-	if len(langs) != 17 {
-		t.Fatalf("Languages() count = %d (%v), want 17 public languages", len(langs), langs)
+	if len(langs) < 300 || !slices.IsSorted(langs) {
+		t.Fatalf("Languages() returned %d (%v), want over 300 in order", len(langs), langs)
 	}
+	for _, s := range samples {
+		if !slices.Contains(langs, s.lang) {
+			t.Errorf("Languages() has no %s", s.lang)
+		}
+	}
+
 	for _, mustHave := range []string{"c", "cpp", "toml", "sql", "go", "typescript", "tsx"} {
 		if !slices.Contains(langs, mustHave) {
 			t.Errorf("Languages() missing %q", mustHave)
@@ -204,11 +210,9 @@ func TestStepBudgetTimeoutCancelAndCloseRace(t *testing.T) {
 	engClose := treesitter.NewEngine(treesitter.WithWorkers(1), treesitter.WithTimeout(5*time.Second))
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = engClose.Highlight("sql", massive)
-		}()
+		})
 	}
 	time.Sleep(5 * time.Millisecond)
 	_ = engClose.Close()

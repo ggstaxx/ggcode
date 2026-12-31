@@ -2,7 +2,10 @@ module github.com/ggstaxx/ggcode
 
 go 1.27.0
 
-require github.com/ironpark/ggui v0.44.0
+require (
+	github.com/ironpark/ggrep v0.10.0
+	github.com/ironpark/ggui v0.44.0
+)
 
 require (
 	github.com/ebitengine/hideconsole v1.0.0 // indirect

@@ -1,0 +1,22 @@
+0-1 punctuation "#"
+2-7 heading "Title"
+17-19 punctuation "> "
+25-29 punctuation "> - "
+34-35 punctuation ">"
+36-39 punctuation "1. "
+44-50 punctuation "   ```"
+50-53 code "go\n"
+53-56 punctuation "   "
+63-69 punctuation "   ```"
+69-70 code "\n"
+101-105 heading "Set\n"
+105-108 punctuation "==="
+2-7 in markdown_inline
+8-16 in markdown_inline
+19-24 in markdown_inline
+29-33 in markdown_inline
+39-42 in markdown_inline
+56-66 in go
+101-104 in markdown_inline
+109-133 in html
+variants 3ea2e83ee335df588ef1517d1fc9ca083b3600d65e81c53c88059a7d2b16f143
