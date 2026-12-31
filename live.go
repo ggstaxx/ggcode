@@ -452,6 +452,9 @@ func (l *Live) workerLoop() {
 			// Real parse failure (e.g. step limit or timeout): do not retry
 			// the same text, and force a full parse on the next edit.
 			l.hasSucceeded = false
+		} else if l.pending && l.editsValid {
+			// Canceled by a newer edit: the session has not seen these either.
+			l.pendingEdits = append(edits, l.pendingEdits...)
 		}
 		l.mu.Unlock()
 

@@ -207,6 +207,69 @@ func TestLiveCoalescingCancelAndSerialization(t *testing.T) {
 	}
 }
 
+// replayLang is a language whose sessions rebuild the text from the edits.
+type replayLang struct {
+	started chan struct{} // receives when an update with edits begins
+	texts   chan string   // what the edits led to, per successful update
+}
+
+func (l *replayLang) Info() syntax.LanguageInfo { return syntax.LanguageInfo{ID: "replay"} }
+func (l *replayLang) Open() syntax.Session      { return &replaySess{l: l} }
+
+type replaySess struct {
+	l     *replayLang
+	text  string
+	calls int
+}
+
+func (s *replaySess) Close() error { return nil }
+func (s *replaySess) Update(ctx context.Context, text syntax.Text, edits []syntax.InputEdit) (syntax.Highlights, error) {
+	s.calls++
+	got, want := s.text, syntax.TextString(text)
+	if edits == nil {
+		got = want
+	}
+	for _, e := range edits {
+		// The tests only insert "x".
+		got = got[:e.Start] + strings.Repeat("x", e.NewEnd-e.Start) + got[e.OldEnd:]
+	}
+	if s.calls == 2 {
+		s.l.started <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	s.text = got
+	s.l.texts <- got
+	return syntax.SpansOf(len(want), nil), nil
+}
+
+func TestLiveKeepsEditsOfCanceledUpdate(t *testing.T) {
+	t.Parallel()
+	lang := &replayLang{started: make(chan struct{}, 1), texts: make(chan string, 4)}
+	var live *ggcode.Live
+	p := ggui.NewProbe(ggui.Component(func(b ggui.Build) ggui.Widget {
+		live = ggcode.NewLive(b.Port(), ggcode.LiveOptions{SyncBytes: -1})
+		b.OnCleanup(live.Close)
+		return widget.Text("host")
+	}), ggui.Sz(200, 100))
+	defer p.Close()
+	p.Frame()
+
+	live.SetLanguage(lang)
+	live.SetText(syntax.String("abc"))
+	<-lang.texts
+	for deadline := time.Now().Add(3 * time.Second); live.Busy() && time.Now().Before(deadline); {
+		p.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	live.Edit(syntax.String("axbc"), syntax.EditOf(syntax.String("abc"), 1, 1, "x"))
+	<-lang.started
+	live.Edit(syntax.String("axbxc"), syntax.EditOf(syntax.String("axbc"), 3, 3, "x"))
+	if got := <-lang.texts; got != "axbxc" {
+		t.Errorf("the edits lead to %q, want %q", got, "axbxc")
+	}
+}
+
 func TestLiveDoesNotRetryErrorInfinitely(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -298,8 +361,10 @@ type barrierLang struct {
 	closed   *atomic.Int32
 }
 
-func (l *barrierLang) Info() syntax.LanguageInfo { return syntax.LanguageInfo{ID: "test", Name: "Test"} }
-func (l *barrierLang) Open() syntax.Session      { return &barrierSess{l: l} }
+func (l *barrierLang) Info() syntax.LanguageInfo {
+	return syntax.LanguageInfo{ID: "test", Name: "Test"}
+}
+func (l *barrierLang) Open() syntax.Session { return &barrierSess{l: l} }
 
 type barrierSess struct{ l *barrierLang }
 
