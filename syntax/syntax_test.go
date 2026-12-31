@@ -64,6 +64,21 @@ func TestNormalizeSpansAndSpansOf(t *testing.T) {
 		t.Fatalf("clean input should return original slice without allocating: %+v", got)
 	}
 
+	// Sorted, disjoint spans with adjacent identical tokens must still merge.
+	adjacent := []syntax.Span{
+		{Start: 0, End: 3, Token: syntax.TokenKeyword},
+		{Start: 3, End: 6, Token: syntax.TokenKeyword},
+		{Start: 6, End: 9, Token: syntax.TokenString},
+	}
+	got = syntax.NormalizeSpans(adjacent, 10)
+	wantAdj := []syntax.Span{
+		{Start: 0, End: 6, Token: syntax.TokenKeyword},
+		{Start: 6, End: 9, Token: syntax.TokenString},
+	}
+	if !reflect.DeepEqual(got, wantAdj) {
+		t.Fatalf("NormalizeSpans(adjacent) = %+v, want %+v", got, wantAdj)
+	}
+
 	messy := []syntax.Span{
 		{Start: 5, End: 15, Token: syntax.TokenString},
 		{Start: -3, End: 6, Token: syntax.TokenKeyword},
@@ -116,6 +131,27 @@ func TestEditOfAndShift(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Shift = %+v, want %+v", got, want)
+	}
+
+	// Insertion inside a span preserves both prefix and shifted suffix.
+	comment := syntax.String("/* hello world */")
+	cHl := syntax.SpansOf(comment.Len(), []syntax.Span{{Start: 0, End: comment.Len(), Token: syntax.TokenComment}})
+	ins := syntax.EditOf(comment, 8, 8, " big")
+	got = syntax.Shift(cHl, ins).Spans(nil, 0, comment.Len()+4)
+	wantIns := []syntax.Span{
+		{Start: 0, End: 8, Token: syntax.TokenComment},
+		{Start: 12, End: comment.Len() + 4, Token: syntax.TokenComment},
+	}
+	if !reflect.DeepEqual(got, wantIns) {
+		t.Fatalf("Shift(insert inside) = %+v, want %+v", got, wantIns)
+	}
+
+	// Pure deletion inside a span merges prefix and shifted suffix back into one span.
+	del := syntax.EditOf(comment, 3, 9, "")
+	got = syntax.Shift(cHl, del).Spans(nil, 0, comment.Len()-6)
+	wantDel := []syntax.Span{{Start: 0, End: comment.Len() - 6, Token: syntax.TokenComment}}
+	if !reflect.DeepEqual(got, wantDel) {
+		t.Fatalf("Shift(delete inside) = %+v, want %+v", got, wantDel)
 	}
 }
 

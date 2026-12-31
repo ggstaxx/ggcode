@@ -343,20 +343,29 @@ func Shift(h Highlights, edit InputEdit) Highlights {
 		return &spanHighlights{length: newLen}
 	}
 	delta := edit.NewEnd - edit.OldEnd
-	out := make([]Span, 0, len(src))
+	out := make([]Span, 0, len(src)+1)
+	appendSpan := func(start, end int, tok Token) {
+		if start >= end || tok == TokenPlain {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].End == start && out[n-1].Token == tok {
+			out[n-1].End = end
+		} else {
+			out = append(out, Span{Start: start, End: end, Token: tok})
+		}
+	}
 	for _, s := range src {
 		switch {
 		case s.End <= edit.Start:
-			out = append(out, s)
+			appendSpan(s.Start, s.End, s.Token)
 		case s.Start >= edit.OldEnd:
-			s.Start += delta
-			s.End += delta
-			if s.Start < s.End {
-				out = append(out, s)
-			}
+			appendSpan(s.Start+delta, s.End+delta, s.Token)
 		default:
 			if s.Start < edit.Start {
-				out = append(out, Span{Start: s.Start, End: edit.Start, Token: s.Token})
+				appendSpan(s.Start, edit.Start, s.Token)
+			}
+			if s.End > edit.OldEnd {
+				appendSpan(edit.NewEnd, s.End+delta, s.Token)
 			}
 		}
 	}
@@ -466,13 +475,16 @@ func NormalizeSpans(spans []Span, limit int) []Span {
 		return nil
 	}
 	at := 0
+	prevTok := TokenPlain
 	clean := true
 	for _, s := range spans {
-		if s.Start < at || s.Start >= s.End || s.End > limit || s.Token == TokenPlain {
+		if s.Start < at || s.Start >= s.End || s.End > limit || s.Token == TokenPlain ||
+			(s.Start == at && s.Token == prevTok) {
 			clean = false
 			break
 		}
 		at = s.End
+		prevTok = s.Token
 	}
 	if clean {
 		return spans
