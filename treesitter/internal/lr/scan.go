@@ -19,7 +19,7 @@ type Scanner interface {
 	// Append appends the scanner's state to b.
 	Append(b []byte) []byte
 	// Restore sets the state to one saved by Append. An empty state is that
-	// of a new scanner.
+	// of a new scanner. The scanner must not keep the slice.
 	Restore(state []byte)
 }
 
@@ -28,8 +28,8 @@ const EOF rune = 0
 
 // Lexer is the input as a Scanner sees it.
 type Lexer struct {
-	Lookahead rune // next character, -1 if it is not UTF-8
-	Token     int  // index of the token found
+	Lookahead rune   // next character, -1 if it is not UTF-8
+	Token     uint16 // index of the token found
 
 	text   string
 	pos    span
@@ -76,8 +76,8 @@ func (l *Lexer) MarkEnd() { l.end, l.marked = l.pos, true }
 func (l *Lexer) AtEOF() bool { return int(l.pos.bytes) >= len(l.text) }
 
 // Column returns the number of characters before the lookahead on its line.
-func (l *Lexer) Column() int {
-	n := 0
+func (l *Lexer) Column() uint32 {
+	n := uint32(0)
 	for i := int(l.pos.bytes); i > 0 && l.text[i-1] != '\n'; {
 		r, size := utf8.DecodeLastRuneInString(l.text[:i])
 		i -= size
@@ -92,7 +92,7 @@ func (l *Lexer) begin() {
 	if l.pos.bytes == 0 && len(l.text) >= 3 && l.text[:3] == "\ufeff" {
 		l.pos.bytes = 3
 	}
-	l.start, l.marked = l.pos, false
+	l.start, l.marked, l.Token = l.pos, false, 0
 }
 
 func (l *Lexer) finish() {

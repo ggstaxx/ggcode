@@ -46,7 +46,7 @@ func TestOracle(t *testing.T) {
 			got, ref := readDump(out.String()), readDump(string(want))
 			// How parse states share lexer states depends on their order, so
 			// take on the reference's order before comparing those.
-			pair := compareDumps(t, got, ref, false)
+			pair, _ := compareDumps(t, got, ref, false)
 			if t.Failed() {
 				return
 			}
@@ -55,8 +55,101 @@ func TestOracle(t *testing.T) {
 			tb.number().dump(&out)
 			got = readDump(out.String())
 			t.Logf("%v, lexer states %d+%d", took.Round(time.Millisecond), len(tb.main.states), len(tb.words.states))
-			compareDumps(t, got, ref, true)
+			_, lexPair := compareDumps(t, got, ref, true)
+			if lexers, err := os.ReadFile(strings.TrimSuffix(f, ".json") + ".lex"); err == nil && !t.Failed() {
+				compareLexers(t, tb.number(), lexPair, string(lexers))
+			}
 		})
+	}
+}
+
+// compareLexers compares what each lexer state does on sample characters
+// with NAME.lex, which has a line per state of the reference: L or K (for
+// keywords), the state, the token it accepts, where it goes at the end of
+// input, and where it goes from each listed character up to the next.
+func compareLexers(t *testing.T, n *numbered, entries map[string]string, text string) {
+	states := map[string][]string{}
+	for line := range strings.Lines(text) {
+		f := strings.Fields(line)
+		states[f[0]+f[1]] = f[2:]
+	}
+	large := largeSets(n.lex, n.space)
+	bad, compared := 0, 0
+	walk := func(kind string, table *lexTable, pairs [][2]int) {
+		match := map[int]int{}
+		link := func(from int, on string, a, b int) {
+			if m, ok := match[a]; !ok {
+				match[a] = b
+				pairs = append(pairs, [2]int{a, b})
+			} else if m != b {
+				if bad++; bad <= 12 {
+					t.Errorf("%s state %d on %s: goes to %d, want %d", kind, from, on, m, b)
+				}
+			}
+		}
+		for _, p := range pairs {
+			match[p[0]] = p[1]
+		}
+		for len(pairs) > 0 {
+			p := pairs[0]
+			pairs = pairs[1:]
+			compared++
+			s, want := &table.states[p[0]], states[fmt.Sprint(kind, p[1])]
+			accept := 65535
+			if s.accept != noSymbol {
+				accept = n.ids[s.accept]
+			}
+			if fmt.Sprint(accept) != want[0] {
+				t.Fatalf("%s state %d accepts %d, want %s", kind, p[0], accept, want[0])
+			}
+			for _, w := range want[1:] {
+				on, target, _ := strings.Cut(w, ":")
+				skip := strings.HasSuffix(target, "s")
+				var c, to int
+				fmt.Sscan(strings.TrimSuffix(target, "s"), &to)
+				var m *lexMove
+				if on == "eof" {
+					if m = s.special(large, nul, true); s.eof >= 0 {
+						m = &lexMove{state: s.eof}
+					}
+				} else if fmt.Sscan(on, &c); c <= 0 {
+					m = s.special(large, rune(c), false)
+				} else {
+					for i := range s.moves {
+						if s.moves[i].chars.has(rune(c)) {
+							m = &s.moves[i]
+						}
+					}
+				}
+				got := -1
+				if m != nil {
+					got = m.state
+				}
+				if got < 0 != (to < 0) || got >= 0 && m.skip != skip {
+					if bad++; bad <= 12 {
+						t.Errorf("%s state %d (%d) on %s: goes to %d, want %s", kind, p[0], p[1], on, got, target)
+					}
+				} else if got >= 0 {
+					link(p[0], on, got, to)
+				}
+			}
+		}
+	}
+	var start [][2]int
+	for a, b := range entries {
+		var p [2]int
+		fmt.Sscan(a, &p[0])
+		fmt.Sscan(b, &p[1])
+		if p[0] >= 0 {
+			start = append(start, p)
+		}
+	}
+	walk("L", &n.main, start)
+	if len(n.words.states) > 0 {
+		walk("K", &n.words, [][2]int{{0, 0}})
+	}
+	if t.Logf("%d of %d lexer states compared", compared, len(n.main.states)+len(n.words.states)); bad > 12 {
+		t.Errorf("... and %d more differences", bad-12)
 	}
 }
 
@@ -98,8 +191,9 @@ func (t *tables) reorder(to []int) {
 	t.main, t.words = buildLexTables(t.parse, t.g, t.lex, t.space, t.relation, t.keywords)
 }
 
-// compareDumps returns, for each of our states, the matching reference state.
-func compareDumps(t *testing.T, got, want *dump, lexers bool) []int {
+// compareDumps returns the reference state that matches each of our states,
+// and likewise for lexer states.
+func compareDumps(t *testing.T, got, want *dump, lexers bool) (states []int, lexStates map[string]string) {
 	t.Helper()
 	bad := 0
 	report := func(format string, args ...any) {
@@ -121,7 +215,7 @@ func compareDumps(t *testing.T, got, want *dump, lexers bool) []int {
 	}
 	taken := make([]int, len(want.states))
 	if bad > 0 {
-		return nil
+		return nil, nil
 	}
 	pair := make([]int, len(got.states))
 	for i := range pair {
@@ -205,5 +299,5 @@ func compareDumps(t *testing.T, got, want *dump, lexers bool) []int {
 	if bad > 12 {
 		t.Errorf("... and %d more differences", bad-12)
 	}
-	return pair
+	return pair, lexPair
 }

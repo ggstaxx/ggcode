@@ -8,20 +8,47 @@ import (
 	"time"
 
 	"github.com/ggstaxx/ggcode/syntax"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/bashlang"
 	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/clang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/cpplang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/csslang"
 	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/difflang"
 	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/golang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/htmllang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/jslang"
 	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/jsonlang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/mdinline"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/mdlang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/pylang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/rustlang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/sqllang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/tomllang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/tslang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/tsxlang"
+	"github.com/ggstaxx/ggcode/treesitter/internal/grammars/yamllang"
 	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
 )
 
-// natives holds the languages with a generated Go parser. The others still
-// run as transpiled Wasm.
+// natives holds the generated Go parsers.
 var natives = [langCount]*nativeLanguage{
-	LangGo:   {load: golang.Language},
-	LangJSON: {load: jsonlang.Language},
-	LangC:    {load: clang.Language},
-	LangDiff: {load: difflang.Language},
+	LangGo:             {load: golang.Language},
+	LangRust:           {load: rustlang.Language},
+	LangPython:         {load: pylang.Language},
+	LangJavaScript:     {load: jslang.Language},
+	LangTypeScript:     {load: tslang.Language},
+	LangTSX:            {load: tsxlang.Language},
+	LangJSON:           {load: jsonlang.Language},
+	LangYAML:           {load: yamllang.Language},
+	LangTOML:           {load: tomllang.Language},
+	LangSQL:            {load: sqllang.Language},
+	LangBash:           {load: bashlang.Language},
+	LangCSS:            {load: csslang.Language},
+	LangHTML:           {load: htmllang.Language},
+	LangC:              {load: clang.Language},
+	LangCPP:            {load: cpplang.Language},
+	LangMarkdown:       {load: mdlang.Language},
+	LangMarkdownInline: {load: mdinline.Language},
+	LangDiff:           {load: difflang.Language},
 }
 
 // nativeLanguage is a grammar with its queries, shared by all workers.
@@ -117,7 +144,14 @@ func (w *nativeWorker) highlight(ctx context.Context, cfg *engineConfig, id Lang
 		return nil
 	}
 	w.parser.Check, w.matcher.Check = check, check
-	defer func() { w.parser.Check, w.matcher.Check = nil, nil }()
+	defer func() {
+		w.parser.Check, w.matcher.Check = nil, nil
+		// Translated C scanners panic where C would read outside an array.
+		if r := recover(); r != nil {
+			*w = nativeWorker{}
+			spans, injs, err = nil, nil, fmt.Errorf("treesitter: parse %s: %v", catalog[id].Key, r)
+		}
+	}()
 
 	l := natives[id]
 	highlights, injections, err := l.queries(id)

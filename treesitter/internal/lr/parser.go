@@ -27,7 +27,8 @@ type Parser struct {
 	lang    *Language
 	lexer   Lexer
 	scanner Scanner
-	saved   []byte
+	saved   []byte // scanner state after the last token
+	resumed []byte // scanner state before it
 	forest  forest
 	stack   stack
 
@@ -254,7 +255,8 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 		if mode.external != 0 {
 			l.begin()
 			l.peek()
-			p.scanner.Restore([]byte(f.scanners[f.nodes[external].scanner]))
+			p.resumed = append(p.resumed[:0], f.scanners[f.nodes[external].scanner]...)
+			p.scanner.Restore(p.resumed)
 			found := p.scanner.Scan(l, lang.externalSets[mode.external])
 			l.finish()
 			if found {

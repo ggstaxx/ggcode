@@ -13,10 +13,24 @@ import (
 )
 
 var nativeSamples = map[string]string{
-	"go":   "package p\n\n// 주석\nfunc (r *T) f(a int) string {\n\tif x := a << 2; x > 0x1f {\n\t\treturn fmt.Sprintf(`raw`, \"s\\n\", 'c', 1.5)\n\t}\n\tm := map[string][]int{\"a\": {1, 2}}\n\tgo func() { ch <- m }()\n\treturn nil\n}\n",
-	"json": "{\"a\": [1, -2.5e3, true, null], \"b\\u00e9\": {\"c\": \"x\\n\"}}\n",
-	"c":    "#include <stdio.h>\n#define MAX(a, b) ((a) > (b) ? (a) : (b))\n/* c */\nstatic int main(int argc, char **argv) {\n  struct s *p = (struct s *)argv;\n  for (int i = 0; i < 10; i++) p->x[i] = sizeof(int) * 0xffUL;\n  printf(\"%d\\n\", p->y);\n  return NULL;\n}\n",
-	"diff": "diff --git a/x.go b/x.go\nindex 83db48f..bf269f4 100644\n--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@ func f\n context\n-old line\n+new line\n",
+	"go":              "package p\n\n// 주석\nfunc (r *T) f(a int) string {\n\tif x := a << 2; x > 0x1f {\n\t\treturn fmt.Sprintf(`raw`, \"s\\n\", 'c', 1.5)\n\t}\n\tm := map[string][]int{\"a\": {1, 2}}\n\tgo func() { ch <- m }()\n\treturn nil\n}\n",
+	"json":            "{\"a\": [1, -2.5e3, true, null], \"b\\u00e9\": {\"c\": \"x\\n\"}}\n",
+	"c":               "#include <stdio.h>\n#define MAX(a, b) ((a) > (b) ? (a) : (b))\n/* c */\nstatic int main(int argc, char **argv) {\n  struct s *p = (struct s *)argv;\n  for (int i = 0; i < 10; i++) p->x[i] = sizeof(int) * 0xffUL;\n  printf(\"%d\\n\", p->y);\n  return NULL;\n}\n",
+	"diff":            "diff --git a/x.go b/x.go\nindex 83db48f..bf269f4 100644\n--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@ func f\n context\n-old line\n+new line\n",
+	"rust":            "//! doc\nuse std::fmt;\n#[derive(Debug)]\nstruct P<'a, T: Copy> { x: &'a T }\nimpl<'a> fmt::Display for P<'a, i32> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, \"{}\\n\", self.x) }\n}\n/* a /* nested */ */\nfn main() { let s = r##\"raw \"# x\"##; let c = 'c'; let y = 1.5f32 as u8; }\n",
+	"python":          "@dec\ndef f(a: int = 1, *b) -> str:\n    \"\"\"doc\"\"\"\n    if a:\n        x = f'{a!r:>{b}} \\n' + rb\"raw\"\n    elif not b: pass\n    return [i for i in range(10)]\nclass A(B):\n    y = 0x1f  # note\n",
+	"javascript":      "import a from \"b\";\n// note\nclass A extends B { #p = 1; get x() { return `t ${a + `n${1}`} \\n`; } }\nconst f = async (x) => { await x?.y; return /re[/]g/gi.test(x) }\nlet i = 0\n++i\n<!-- html\nvar o = <div className=\"c\">text {f} &amp;</div>;\n",
+	"typescript":      "interface I<T> { a?: string; readonly b: T[] }\ntype U = \"x\" | keyof I<number>;\nabstract class A { constructor(private x: number) {} abstract f(): void\n  g(): U { return `a${this.x}` as U } }\nenum E { A = 1, B }\nlet v = <any>null!\n",
+	"tsx":             "import React from \"react\";\ntype P = { n: number };\nconst C = ({ n }: P) => <A.B x=\"y\" {...n}>text {`t${n}`}<br/></A.B>;\nfunction f<T,>(x: T): T | undefined { return x /* c */ }\n",
+	"yaml":            "%YAML 1.2\n---\n# note\na: &x 1.5\nb:\n  - *x\n  - \"q\\n\": 'it''s'\nc: |-\n  block\n   text\n\nd: {e: [true, ~], f: !!str x}\n? k\n: >\n folded\n...\n",
+	"toml":            "# note\ntitle = \"a\\n\"\n[t.u]\nd = 1979-05-27T07:32:00Z\ns = '''raw'''\nm = \"\"\"\nx \"\"y\"\"\"\na = [1, 2.5, { b = true }]\n[[p]]\n",
+	"sql":             "-- note\nSELECT a.id, COUNT(*) AS n FROM t a\nLEFT JOIN u ON a.id = u.id WHERE a.x LIKE 'y%' AND b > 1.5;\nCREATE FUNCTION f() RETURNS int AS $x$ SELECT 1; $x$ LANGUAGE sql;\n",
+	"bash":            "#!/bin/bash\nf() { local x=${1:-a}; echo \"$x $(date +%s)\" > /dev/null; }\ncat <<EOF | grep -v 'b'\nt $HOME `ls`\nEOF\nif [[ $a =~ ^x.*$ && -f b ]]; then f $((1 + 2)); fi\nfor i in {1..3}; do :; done # note\n",
+	"css":             "@import \"a.css\";\n/* note */\n@media (max-width: 10px) { a:hover > .b #c::before { color: #fff; margin: -1.5em auto !important } }\n.a { &:not(.b) c { width: calc(1% + var(--x)); } }\n",
+	"html":            "<!DOCTYPE html>\n<html><head><style>a { b: c }</style><script>let x = \"</b>\";</script></head>\n<!-- note --><body class=\"a\" id=b><p>one<p>two &amp; <br/><x-y>z</x-y></i></body></html>\n",
+	"cpp":             "#include <vector>\nnamespace a::b {\ntemplate <typename T, int N = 2> class C : public D {\n public:\n  explicit C(T&& x) noexcept : x_(std::move(x)) {}\n  auto f() const -> int { return [&](auto y) { return y + 0x1'0p2; }(1); }\n};\nconst char *s = R\"d(raw )\" x)d\"; // note\n}\n",
+	"markdown":        "# Title\ntext *a*\n> quote\n> - item\n>\n1. one\n\n   ```go\n   x := 1\n   ```\n| a | b |\n|---|:-:|\n| 1 | 2 |\n\nSet\n===\n<div>\n[r]: http://x \"t\"\n",
+	"markdown_inline": "*a **b** c* __d__ `` c ` `` [l](http://x \"t\") ![i][r] <b>h</b> ~~s~~ $m$ \\* &amp; <http://a.b>\n",
 }
 
 // nativeInputs returns the files HIGHLIGHT_CORPUS/LANG/*.src or, without
@@ -67,6 +81,9 @@ func TestNativeMatchesWasm(t *testing.T) {
 			for f, src := range inputs {
 				size += len(src)
 				for _, r := range [][2]int{{0, len(src)}, {len(src) / 3, len(src) / 2}} {
+					if r[1] == 0 {
+						continue // to the reference this means no limit
+					}
 					t0 := time.Now()
 					got, gotInj, err1 := w.native.highlight(context.Background(), &w.engine.cfg, LanguageID(id), src, r[0], r[1], true)
 					t1 := time.Now()
@@ -76,7 +93,8 @@ func TestNativeMatchesWasm(t *testing.T) {
 						wasm += time.Since(t1)
 					}
 					if err1 != nil || err2 != nil {
-						t.Fatal(f, err1, err2)
+						t.Errorf("%s: %v, %v", f, err1, err2)
+						continue
 					}
 					if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) || len(gotInj)+len(wantInj) > 0 && !reflect.DeepEqual(gotInj, wantInj) {
 						if bad++; bad <= 3 {

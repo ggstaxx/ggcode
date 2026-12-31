@@ -240,37 +240,15 @@ func encodeTable(w *writer, states [][]tableEntry) {
 // notUTF8 stands for a byte that is not part of a valid character.
 const notUTF8 = charEnd
 
-// atEnd returns the state to enter at the end of input, or -1.
-//
-// The reference implementation reads NUL there. Its generated code checks
-// for that, except in states with many transitions on single characters,
-// where a transition on NUL also applies at the end. The Go grammar relies
-// on it: "\x00" ends its last statement.
-func (s *lexState) atEnd() int {
-	if s.eof >= 0 {
-		return s.eof
-	}
-	ranges, to := 0, -1
-	for _, m := range s.moves {
-		if m.skip || slices.ContainsFunc(m.chars, func(sp span) bool { return sp.hi-sp.lo > 2 || sp.hi > 1<<16 }) {
-			break
-		}
-		ranges += len(m.chars)
-		if m.chars.has(0) {
-			to = m.state
-		}
-	}
-	if ranges < 8 {
-		return -1
-	}
-	return to
-}
-
 func (n *numbered) encodeLexers(w *writer) error {
 	lexers := []*lexTable{&n.main, &n.words}
-	// A negated set such as [^a] also matches invalid bytes. As in the
-	// reference implementation it does not match NUL.
-	open := func(s charSet) bool { return s.has(charEnd-1) && s.has(0) }
+	large := largeSets(n.lex, n.space)
+	target := func(m *lexMove) int {
+		if m == nil {
+			return 0
+		}
+		return (m.state+1)<<1 | b2i(m.skip)
+	}
 	var cuts []int
 	for _, l := range lexers {
 		for i := range l.states {
@@ -293,19 +271,18 @@ func (n *numbered) encodeLexers(w *writer) error {
 	for _, l := range lexers {
 		for i := range l.states {
 			clear(row)
-			for _, m := range l.states[i].moves {
-				to := (m.state+1)<<1 | b2i(m.skip)
+			s := &l.states[i]
+			for _, m := range s.moves {
+				to := target(&m)
 				for _, sp := range m.chars {
 					k, _ := slices.BinarySearch(cuts, int(sp.lo))
 					for ; k < len(cuts) && cuts[k] < int(sp.hi); k++ {
 						row[k] = to
 					}
 				}
-				if open(m.chars) {
-					row[0] = 0
-					row[len(cuts)-1] = to
-				}
 			}
+			row[0] = target(s.special(large, nul, false))
+			row[len(cuts)-1] = target(s.special(large, invalid, false))
 			for k, to := range row {
 				set(k, to)
 			}
@@ -355,7 +332,13 @@ func (n *numbered) encodeLexers(w *writer) error {
 			} else {
 				w.int(n.ids[s.accept] + 1)
 			}
-			w.int(s.atEnd() + 1)
+			end := s.eof
+			if end < 0 {
+				if m := s.special(large, nul, true); m != nil {
+					end = m.state
+				}
+			}
+			w.int(end + 1)
 			for c, k := range first {
 				v, size := binary.Uvarint(columns[k][read[c]:])
 				read[c] += size
