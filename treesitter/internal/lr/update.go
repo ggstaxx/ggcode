@@ -82,6 +82,7 @@ func (p *Parser) Update(lang *Language, src string, old, t *Tree) ([]Segment, er
 	}
 	o.start, o.oldEnd, o.newEnd = difference(o.text, src)
 	o.limit = uint32(len(f.nodes))
+	oldKids := len(f.kids)
 	o.stack, o.kept = o.stack[:0], o.kept[:0]
 	o.active = true
 	err := p.run(src)
@@ -95,7 +96,12 @@ func (p *Parser) Update(lang *Language, src string, old, t *Tree) ([]Segment, er
 	for _, k := range o.kept {
 		f.nodes[k.id].flags &^= isKept
 	}
-	return p.flat.segments, err
+	if err != nil {
+		f.nodes = f.nodes[:o.limit]
+		f.kids = f.kids[:oldKids]
+		return nil, err
+	}
+	return p.flat.segments, nil
 }
 
 // difference finds the smallest range that turns a into b.

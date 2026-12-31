@@ -106,6 +106,9 @@ func (a *Array[T]) Init() { *a = Array[T]{} }
 // Realloc is realloc for n elements. There is one more, because scanners that
 // manage their own arrays may read the element after the last one.
 func Realloc[T any, N integer](p []T, n N) []T {
+	if n < 0 {
+		panic("crt: negative realloc size")
+	}
 	if int(n) < cap(p) {
 		q := p[:n+1]
 		clear(q[min(len(p), int(n)):])
@@ -175,6 +178,9 @@ func Skip[T any](p *[]T) []T {
 // view returns the first n bytes of p, whose type must not contain pointers.
 func view[T any](p []T, n uint64) []byte {
 	size := uint64(unsafe.Sizeof(*new(T)))
+	if size == 0 {
+		return nil
+	}
 	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(p[:(n+size-1)/size]))), n)
 }
 
@@ -266,7 +272,9 @@ func Bsearch[K, T any, N integer](key *K, p []T, n N, order func(*K, *T) int32) 
 }
 
 // Same is the comparison a == b of pointers into one array.
-func Same[T any](a, b []T) bool { return cap(a) == cap(b) }
+func Same[T any](a, b []T) bool {
+	return unsafe.SliceData(a) == unsafe.SliceData(b) && cap(a) == cap(b)
+}
 
 // Int returns the value of a comparison.
 func Int(b bool) int32 {
