@@ -24,7 +24,7 @@ func matches(t *testing.T, l *lr.Language, query, src string, from, to int) []st
 	}
 	var out []string
 	var m lr.Matcher
-	err = m.Run(q, &tree, from, to, func(pattern int, caps []lr.Capture) error {
+	err = m.Run(q, &tree, from, to, nil, nil, func(pattern int, _ uint32, caps []lr.Capture) error {
 		s := fmt.Sprint(pattern)
 		for _, c := range caps {
 			n := tree.Nodes[c.Node]

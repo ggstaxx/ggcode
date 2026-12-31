@@ -2,6 +2,10 @@
 // highlighting engine: Go parsers generated from the official tree-sitter
 // grammars, without cgo or other dependencies.
 //
+// A syntax.Session of this package keeps the syntax tree once its text has
+// changed, so that after an edit it only parses and matches what is different.
+// The highlights are the same as without that.
+//
 // Importing this package has no init() side effects and does not import ggui.
 // Opt in by passing treesitter.Registry() to ggcode.WithRegistry or
 // ggcode.CodeBlock.Registry.

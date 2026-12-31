@@ -23,6 +23,10 @@ type Query struct {
 	siblings bool       // some pattern matches several siblings
 }
 
+// Local reports whether each match lies inside of the node that the match
+// starts with.
+func (q *Query) Local() bool { return !q.siblings }
+
 // Pattern is one top-level pattern of a query.
 type Pattern struct {
 	// Predicates are the (#name? ...) forms inside the pattern, starting with
@@ -438,7 +442,8 @@ type Matcher struct {
 
 	nodes   []Node
 	pattern int
-	report  func(pattern int, captures []Capture) error
+	report  func(pattern int, root uint32, captures []Capture) error
+	root    uint32
 	frames  []frame
 	caps    []Capture
 	found   int
@@ -459,13 +464,23 @@ type frame struct {
 
 // Run reports the matches of q that overlap the bytes from up to to, in the
 // order of their first nodes. The captures passed to report are only valid
-// during the call; an error it returns ends the run.
-func (m *Matcher) Run(q *Query, t *Tree, from, to int, report func(pattern int, captures []Capture) error) error {
+// during the call; an error it returns ends the run. root is the node that
+// the first node of the pattern matched.
+//
+// Matches whose root is in one of the segments are left out: for each segment,
+// skip is called instead. That requires that q is Local and that from and to
+// cover the whole text.
+func (m *Matcher) Run(q *Query, t *Tree, from, to int, segments []Segment, skip func(Segment), report func(pattern int, root uint32, captures []Capture) error) error {
 	m.nodes, m.report = t.Nodes, report
 	m.frames, m.caps = m.frames[:0], m.caps[:0]
 	m.steps, m.err = 0, nil
 	var ends []uint32 // of the ancestors, if the query looks at siblings
 	for i := uint32(0); int(i) < len(m.nodes); {
+		if len(segments) > 0 && segments[0].From == i {
+			skip(segments[0])
+			i, segments = segments[0].To, segments[1:]
+			continue
+		}
 		n := &m.nodes[i]
 		end := n.Next
 		if q.siblings {
@@ -512,7 +527,7 @@ func (m *Matcher) start(p *Pattern, id int, node, next, end uint32, inside bool)
 		}
 		end = next
 	}
-	m.pattern, m.found = id, 0
+	m.pattern, m.root, m.found = id, node, 0
 	m.match(frame{seq: p.seq, last: p.last, at: node, end: end, then: -1}, true)
 }
 
@@ -538,7 +553,7 @@ func (m *Matcher) match(f frame, fixed bool) {
 		}
 		if f.then < 0 {
 			m.found++
-			m.err = m.report(m.pattern, m.caps)
+			m.err = m.report(m.pattern, m.root, m.caps)
 			return
 		}
 		then := m.frames[f.then]

@@ -2,7 +2,6 @@ package treesitter
 
 import (
 	"bytes"
-	"container/heap"
 	"regexp"
 	"slices"
 	"strings"
@@ -48,13 +47,15 @@ type predArg struct {
 
 type rawCapture struct {
 	start, end int
-	index      int
-	pattern    int
+	index      int32
+	pattern    int32
+	root       uint32 // node of the tree where the match starts
 }
 
 type injectionRange struct {
 	language   string
 	start, end int
+	root       uint32 // as in rawCapture
 }
 
 func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
@@ -142,7 +143,7 @@ func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
 // [start, end).
 func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) []rawCapture {
 	for _, c := range caps {
-		if c.index < 0 || c.index >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
+		if c.index < 0 || int(c.index) >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
 			continue
 		}
 		if c.end <= start || c.start >= end || c.end <= c.start {
@@ -155,7 +156,7 @@ func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) [
 
 // appendInjections appends the ranges that a match of an injection query
 // marks as being in another language.
-func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, caps []rawCapture, src []byte) []injectionRange {
+func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, root uint32, caps []rawCapture, src []byte) []injectionRange {
 	contentIdx := slices.Index(q.names, "injection.content")
 	if contentIdx < 0 {
 		return out
@@ -166,7 +167,7 @@ func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, caps
 	}
 	if langIdx := slices.Index(q.names, "injection.language"); lang == "" && langIdx >= 0 {
 		for _, c := range caps {
-			if c.index == langIdx {
+			if int(c.index) == langIdx {
 				lang = strings.TrimSpace(string(captureBytes(src, c)))
 				break
 			}
@@ -176,8 +177,8 @@ func (q *compiledQuery) appendInjections(out []injectionRange, pattern int, caps
 		return out
 	}
 	for _, c := range caps {
-		if c.index == contentIdx && c.end > c.start && c.start >= 0 && c.end <= len(src) {
-			out = append(out, injectionRange{language: lang, start: c.start, end: c.end})
+		if int(c.index) == contentIdx && c.end > c.start && c.start >= 0 && c.end <= len(src) {
+			out = append(out, injectionRange{language: lang, start: c.start, end: c.end, root: root})
 		}
 	}
 	return out
@@ -190,7 +191,7 @@ func byPosition(a, b rawCapture) int {
 	if a.end != b.end {
 		return b.end - a.end
 	}
-	return a.pattern - b.pattern
+	return int(a.pattern) - int(b.pattern)
 }
 
 func (p *patternInfo) holds(caps []rawCapture, src []byte) bool {
@@ -212,7 +213,7 @@ func captureBytes(src []byte, c rawCapture) []byte {
 func nodesOf(caps []rawCapture, id uint32) []rawCapture {
 	var out []rawCapture
 	for _, c := range caps {
-		if c.index == int(id) {
+		if c.index == int32(id) {
 			out = append(out, c)
 		}
 	}
@@ -264,61 +265,45 @@ func resolveSpans(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
 	if len(caps) == 0 {
 		return nil
 	}
-	pts := make([]int, 0, len(caps)*2)
-	for _, c := range caps {
-		if c.end > c.start {
-			pts = append(pts, c.start, c.end)
-		}
-	}
-	if len(pts) < 2 {
-		return nil
-	}
-	slices.Sort(pts)
-	pts = slices.Compact(pts)
-
-	var out []syntax.Span
-	h := &activeHeap{}
-	j := 0
-	for k := 0; k+1 < len(pts); k++ {
-		a, b := pts[k], pts[k+1]
-		for j < len(caps) && caps[j].start <= a {
-			if caps[j].end > caps[j].start {
-				heap.Push(h, j)
+	out := make([]syntax.Span, 0, len(caps))
+	// The captures that have started, the latest last. Those that have ended
+	// are removed when they come to the top.
+	var open []int32
+	at := 0
+	advance := func(to int) {
+		for at < to {
+			if len(open) == 0 {
+				at = to
+				return
 			}
-			j++
+			c := &caps[open[len(open)-1]]
+			if c.end <= at {
+				open = open[:len(open)-1]
+				continue
+			}
+			end := min(c.end, to)
+			tok := syntax.TokenPlain
+			if c.index >= 0 && int(c.index) < len(tokens) {
+				tok = tokens[c.index]
+			}
+			if n := len(out); tok == syntax.TokenPlain {
+				// no span
+			} else if n > 0 && out[n-1].End == at && out[n-1].Token == tok {
+				out[n-1].End = end
+			} else {
+				out = append(out, syntax.Span{Start: at, End: end, Token: tok})
+			}
+			at = end
 		}
-		for h.Len() > 0 && caps[(*h)[0]].end <= a {
-			heap.Pop(h)
-		}
-		if h.Len() == 0 {
-			continue
-		}
-		w := caps[(*h)[0]]
-		tok := syntax.TokenPlain
-		if w.index >= 0 && w.index < len(tokens) {
-			tok = tokens[w.index]
-		}
-		if tok == syntax.TokenPlain {
-			continue
-		}
-		if n := len(out); n > 0 && out[n-1].End == a && out[n-1].Token == tok {
-			out[n-1].End = b
-			continue
-		}
-		out = append(out, syntax.Span{Start: a, End: b, Token: tok})
 	}
+	last := 0
+	for i := range caps {
+		if c := &caps[i]; c.end > c.start {
+			advance(c.start)
+			open = append(open, int32(i))
+			last = max(last, c.end)
+		}
+	}
+	advance(last)
 	return out
-}
-
-type activeHeap []int
-
-func (h activeHeap) Len() int           { return len(h) }
-func (h activeHeap) Less(i, j int) bool { return h[i] > h[j] }
-func (h activeHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *activeHeap) Push(x any)        { *h = append(*h, x.(int)) }
-func (h *activeHeap) Pop() any {
-	old := *h
-	x := old[len(old)-1]
-	*h = old[:len(old)-1]
-	return x
 }

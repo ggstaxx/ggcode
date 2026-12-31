@@ -1431,13 +1431,14 @@ var (
 
 type external struct {
 	payload *Scanner
+	first   Scanner              // a new scanner
 	buf     [stateSize + 16]byte // some scanners write a little too far
 }
 
 const stateSize = 1024
 
 // NewScanner returns the external scanner of the grammar.
-func NewScanner() lr.Scanner { return &external{payload: entry_create()} }
+func NewScanner() lr.Scanner { return &external{payload: entry_create(), first: *entry_create()} }
 
 func (s *external) Scan(l *lr.Lexer, valid []bool) bool {
 	return entry_scan(s.payload, l, valid)
@@ -1449,5 +1450,7 @@ func (s *external) Append(b []byte) []byte {
 }
 
 func (s *external) Restore(state []byte) {
+	p := s.payload
+	*p = s.first
 	entry_deserialize(s.payload, state, uint32(len(state)))
 }

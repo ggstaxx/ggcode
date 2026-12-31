@@ -77,6 +77,7 @@ func TestTranslate(t *testing.T) {
 		"goto end",
 		"end:\n",
 		"func NewScanner() lr.Scanner",
+		"\topen.Renew(s.first.open)\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in the translation", want)

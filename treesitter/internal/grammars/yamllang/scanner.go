@@ -2334,13 +2334,14 @@ func entry_scan(payload *Scanner, lexer *lr.Lexer, valid_symbols []bool) bool {
 
 type external struct {
 	payload *Scanner
+	first   Scanner              // a new scanner
 	buf     [stateSize + 16]byte // some scanners write a little too far
 }
 
 const stateSize = 1024
 
 // NewScanner returns the external scanner of the grammar.
-func NewScanner() lr.Scanner { return &external{payload: entry_create()} }
+func NewScanner() lr.Scanner { return &external{payload: entry_create(), first: *entry_create()} }
 
 func (s *external) Scan(l *lr.Lexer, valid []bool) bool {
 	return entry_scan(s.payload, l, valid)
@@ -2352,5 +2353,13 @@ func (s *external) Append(b []byte) []byte {
 }
 
 func (s *external) Restore(state []byte) {
+	p := s.payload
+	ind_typ_stk := p.ind_typ_stk
+	ind_len_stk := p.ind_len_stk
+	*p = s.first
+	ind_typ_stk.Renew(s.first.ind_typ_stk)
+	p.ind_typ_stk = ind_typ_stk
+	ind_len_stk.Renew(s.first.ind_len_stk)
+	p.ind_len_stk = ind_len_stk
 	entry_deserialize(s.payload, state, uint32(len(state)))
 }

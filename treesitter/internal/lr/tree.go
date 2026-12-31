@@ -41,6 +41,12 @@ func (l *Language) FieldName(f uint16) string { return l.fields[f-1] }
 // flattener turns the parser's tree into a Tree.
 type flattener struct {
 	stack []flatFrame
+
+	// What is in the previous tree is copied from there.
+	old      *Tree
+	kept     []keptNode // in source order
+	limit    uint32     // later nodes are not in the previous tree
+	segments []Segment
 }
 
 type flatFrame struct {
@@ -54,7 +60,7 @@ type flatFrame struct {
 
 func (w *flattener) run(f *forest, root uint32, t *Tree) {
 	t.Nodes = t.Nodes[:0]
-	w.stack = w.stack[:0]
+	w.stack, w.segments = w.stack[:0], w.segments[:0]
 	w.enter(f, root, 0, 0, 0, t)
 	for len(w.stack) > 0 {
 		top := &w.stack[len(w.stack)-1]
@@ -76,23 +82,48 @@ func (w *flattener) run(f *forest, root uint32, t *Tree) {
 		top.child++
 		var alias, field uint16
 		if c.flags&isExtra == 0 {
-			p := &f.lang.productions[n.production]
-			if int(top.index) < len(p.aliases) {
-				alias = p.aliases[top.index]
-			}
-			for i := range p.fields {
-				if e := &p.fields[i]; uint16(e.child) == top.index && !e.inherited {
-					field = e.field
-					break
-				}
-			}
-			if field == 0 {
-				field = top.field
-			}
+			alias, field = f.lang.roles(n.production, top.index, top.field)
 			top.index++
+		}
+		if w.old != nil && id < w.limit && c.flags&isKept != 0 && w.copy(c, id, alias, field, pos, t) {
+			continue
 		}
 		w.enter(f, id, alias, field, pos, t)
 	}
+}
+
+// copy takes the nodes of id from the previous tree.
+func (w *flattener) copy(n *parseNode, id uint32, alias, field uint16, pos uint32, t *Tree) bool {
+	for i := range w.kept {
+		k := &w.kept[i]
+		if k.id != id {
+			continue // it was on the stack but did not make it into the tree
+		}
+		w.kept = w.kept[i+1:]
+		if k.alias != alias || k.field != field {
+			return false
+		}
+		count := n.descendants
+		if alias != 0 || n.flags&isVisible != 0 {
+			count++
+		}
+		if count == 0 {
+			return true
+		}
+		from := uint32(len(t.Nodes))
+		t.Nodes = append(t.Nodes, w.old.Nodes[k.index:k.index+count]...)
+		if moved, later := pos-k.start, from-k.index; moved != 0 || later != 0 {
+			nodes := t.Nodes[from:]
+			for i := range nodes {
+				nodes[i].Start += moved
+				nodes[i].End += moved
+				nodes[i].Next += later
+			}
+		}
+		w.segments = append(w.segments, Segment{from, from + count, k.index, int(pos) - int(k.start)})
+		return true
+	}
+	return false
 }
 
 // enter emits node id and arranges for its children to follow. pos is the

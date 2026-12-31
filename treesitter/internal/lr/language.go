@@ -56,6 +56,7 @@ type action struct {
 type cell struct {
 	first    uint32 // index into Language.actions
 	count    uint8
+	choices  uint8 // actions other than shifts for repetitions, which are skipped
 	reusable bool
 }
 
@@ -263,6 +264,9 @@ func decode(data []byte) (*Language, error) {
 				a.production = r.u16()
 			}
 			l.actions = append(l.actions, a)
+			if !a.repetition {
+				c.choices++
+			}
 			c.count++
 		}
 		l.cells = append(l.cells, c)
@@ -402,6 +406,34 @@ func (l *Language) cell(state, sym uint16) cell {
 }
 
 func (l *Language) actionsOf(c cell) []action { return l.actions[c.first:][:c.count] }
+
+// mustShift reports whether the only possible action is to shift.
+func (l *Language) mustShift(c cell) bool {
+	if c.choices != 1 {
+		return false
+	}
+	for _, a := range l.actionsOf(c) {
+		if !a.repetition {
+			return a.kind == actShift || a.kind == actShiftExtra
+		}
+	}
+	return false
+}
+
+// roles returns the alias and the field of a child, given its index without
+// extras. outer is the field of the node itself if that is hidden.
+func (l *Language) roles(prod, index, outer uint16) (alias, field uint16) {
+	p := &l.productions[prod]
+	if int(index) < len(p.aliases) {
+		alias = p.aliases[index]
+	}
+	for i := range p.fields {
+		if e := &p.fields[i]; uint16(e.child) == index && !e.inherited {
+			return alias, e.field
+		}
+	}
+	return alias, outer
+}
 
 // next returns the state after sym in state, or 0.
 func (l *Language) next(state, sym uint16) uint16 {

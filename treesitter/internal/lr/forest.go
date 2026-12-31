@@ -19,6 +19,10 @@ const (
 	isKeyword
 	fromScanner    // contains a token of the external scanner
 	changesScanner // ... that changed the scanner's state
+	usesColumn     // depends on the text before it on its line
+	unfit          // not to be reused itself, though a node around it may be
+	hasFork        // contains one, see update.go
+	isKept         // taken from the previous tree in this parse
 )
 
 // parseNode is a node of the trees under construction, hidden ones
@@ -33,8 +37,12 @@ type parseNode struct {
 	descendants uint32 // visible nodes below
 	prec        int32
 	scanner     uint32 // state of the external scanner after this token
+	entry       uint32 // state of the external scanner before the node
+	reach       uint32 // bytes after the node that it depends on
+	need        uint32 // bytes before the node that it depends on; see update.go
 	sym         uint16
-	state       uint16 // parse state a token was read in
+	state       uint16 // parse state a token was read in, or before the node
+	after       uint16 // parse state in which the next token was read, or 0
 	leaf        uint16 // symbol of the first token
 	production  uint16
 	flags       nodeFlags
@@ -126,6 +134,10 @@ func (f *forest) nodeAt(sym uint16, first uint32, production uint16) uint32 {
 	isErr := sym >= symErrorRepeat
 	aliases := f.lang.productions[production].aliases
 	index := 0
+	end, read := uint32(0), uint32(0)
+	if len(kids) > 0 {
+		n.entry = f.nodes[kids[0]].entry
+	}
 	for i, id := range kids {
 		c := &f.nodes[id]
 		if i == 0 {
@@ -133,7 +145,12 @@ func (f *forest) nodeAt(sym uint16, first uint32, production uint16) uint32 {
 		} else {
 			n.size = n.size.add(c.pad).add(c.size)
 		}
-		n.flags |= c.flags & (fromScanner | changesScanner)
+		if c.need > end {
+			n.need = max(n.need, needAfter(c.need, end))
+		}
+		end += c.pad.bytes + c.size.bytes
+		read = max(read, end+c.reach)
+		n.flags |= c.flags & (fromScanner | changesScanner | usesColumn | hasFork)
 		n.cost += c.cost
 		extra := c.flags&isExtra != 0
 		if c.sym == symErrorRepeat {
@@ -158,6 +175,7 @@ func (f *forest) nodeAt(sym uint16, first uint32, production uint16) uint32 {
 			index++
 		}
 	}
+	n.reach = read - end
 	if isErr {
 		n.cost += errorExtent(n.size)
 	}

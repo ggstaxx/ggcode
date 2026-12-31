@@ -37,9 +37,21 @@ type Lexer struct {
 	end    span
 	marked bool
 	width  uint32
+	read   uint32 // end of the text looked at
+	column bool   // Column was called
+}
+
+// touch records that the text at offset pos was looked at.
+func (l *Lexer) touch(pos uint32) {
+	pos++ // even at the end of the text, as something may be added there
+	if int(pos) <= len(l.text) && l.text[pos-1] >= utf8.RuneSelf {
+		pos += utf8.UTFMax - 1
+	}
+	l.read = max(l.read, pos)
 }
 
 func (l *Lexer) peek() {
+	l.touch(l.pos.bytes)
 	if int(l.pos.bytes) >= len(l.text) {
 		l.Lookahead, l.width = EOF, 0
 		return
@@ -77,6 +89,7 @@ func (l *Lexer) AtEOF() bool { return int(l.pos.bytes) >= len(l.text) }
 
 // Column returns the number of characters before the lookahead on its line.
 func (l *Lexer) Column() uint32 {
+	l.column = true
 	n := uint32(0)
 	for i := int(l.pos.bytes); i > 0 && l.text[i-1] != '\n'; {
 		r, size := utf8.DecodeLastRuneInString(l.text[:i])
@@ -151,6 +164,7 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 		state = to - 1
 	}
 	l.pos = pos
+	l.touch(pos.bytes)
 	l.finish()
 	return sym, ok
 }

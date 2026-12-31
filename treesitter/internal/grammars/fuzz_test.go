@@ -11,15 +11,17 @@ import (
 	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
 )
 
+var seeds = []string{
+	"", "<<A\n$x\nA\n", "<a><b></a>", "r##\"x\"#\"##", "R\"d(x)d\"", "`a ${b}`\n/*", "$a$ x $a$",
+	"a:\n  - b\n c: |\n  x\n", "- a\n  > ```\n  b\n***c**", "if x:\n\tf'''{a}\n  b", "a :b{c:d}/*", "\"\"\"\\\"\"\"\"",
+}
+
 // FuzzScanners looks for text on which a translated scanner panics, as C
 // code that reads outside an array does in Go. GEN_CORPUS adds seeds.
 func FuzzScanners(f *testing.F) {
 	names := slices.Sorted(maps.Keys(languages))
 	for i, name := range names {
-		for _, s := range []string{
-			"", "<<A\n$x\nA\n", "<a><b></a>", "r##\"x\"#\"##", "R\"d(x)d\"", "`a ${b}`\n/*", "$a$ x $a$",
-			"a:\n  - b\n c: |\n  x\n", "- a\n  > ```\n  b\n***c**", "if x:\n\tf'''{a}\n  b", "a :b{c:d}/*", "\"\"\"\\\"\"\"\"",
-		} {
+		for _, s := range seeds {
 			f.Add(byte(i), s)
 		}
 		files, _ := filepath.Glob(filepath.Join(os.Getenv("GEN_CORPUS"), name, "*.src"))

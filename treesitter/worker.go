@@ -121,16 +121,15 @@ type worker struct {
 	caps    []rawCapture
 }
 
-func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src []byte, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
+// newCheck returns a function that enforces the limits of an update, given the
+// steps since its last call.
+func newCheck(ctx context.Context, cfg *engineConfig) func(steps int) error {
 	var deadline time.Time
 	if cfg.timeout > 0 {
 		deadline = time.Now().Add(cfg.timeout)
 	}
 	used := uint64(0)
-	check := func(steps int) error {
+	return func(steps int) error {
 		if used += uint64(steps); cfg.stepBudget > 0 && used > cfg.stepBudget {
 			return ErrStepLimit
 		}
@@ -142,13 +141,25 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 		}
 		return nil
 	}
+}
+
+// trapError is the error for a panic. Translated C scanners panic where C
+// would read outside an array.
+func trapError(id LanguageID, r any) error {
+	return fmt.Errorf("%w: %s: %v", ErrTrap, catalog[id].Key, r)
+}
+
+func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID, src []byte, from, to int, wantInjections bool) (spans []syntax.Span, injs []injectionRange, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	check := newCheck(ctx, cfg)
 	w.parser.Check, w.matcher.Check = check, check
 	defer func() {
 		w.parser.Check, w.matcher.Check = nil, nil
-		// Translated C scanners panic where C would read outside an array.
 		if r := recover(); r != nil {
 			*w = worker{}
-			spans, injs, err = nil, nil, fmt.Errorf("%w: %s: %v", ErrTrap, catalog[id].Key, r)
+			spans, injs, err = nil, nil, trapError(id, r)
 		}
 	}()
 
@@ -161,7 +172,7 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 		return nil, nil, err
 	}
 	var out []rawCapture
-	err = w.matches(highlights, src, from, to, func(_ int, caps []rawCapture) {
+	err = w.run(highlights, &w.tree, src, from, to, nil, nil, func(_ int, _ uint32, caps []rawCapture) {
 		out = highlights.appendCaptures(out, caps, from, to)
 	})
 	if err != nil {
@@ -170,8 +181,8 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 	slices.SortStableFunc(out, byPosition)
 	spans = resolveSpans(out, highlights.tokens)
 	if wantInjections && injections != nil {
-		err = w.matches(injections, src, from, to, func(pattern int, caps []rawCapture) {
-			injs = injections.appendInjections(injs, pattern, caps, src)
+		err = w.run(injections, &w.tree, src, from, to, nil, nil, func(pattern int, root uint32, caps []rawCapture) {
+			injs = injections.appendInjections(injs, pattern, root, caps, src)
 		})
 		if err != nil {
 			return nil, nil, err
@@ -180,16 +191,20 @@ func (w *worker) highlight(ctx context.Context, cfg *engineConfig, id LanguageID
 	return spans, injs, nil
 }
 
-// matches calls f for the matches whose predicates hold.
-func (w *worker) matches(q *grammarQuery, src []byte, from, to int, f func(pattern int, caps []rawCapture)) error {
-	return w.matcher.Run(q.Query, &w.tree, from, to, func(pattern int, captures []lr.Capture) error {
+// run calls f for the matches whose predicates hold. See lr.Matcher.Run for
+// segments and skip.
+func (w *worker) run(q *grammarQuery, tree *lr.Tree, src []byte, from, to int, segments []lr.Segment, skip func(lr.Segment), f func(pattern int, root uint32, caps []rawCapture)) error {
+	if !q.Local() {
+		segments = nil
+	}
+	return w.matcher.Run(q.Query, tree, from, to, segments, skip, func(pattern int, root uint32, captures []lr.Capture) error {
 		w.caps = w.caps[:0]
 		for _, c := range captures {
-			n := &w.tree.Nodes[c.Node]
-			w.caps = append(w.caps, rawCapture{start: int(n.Start), end: int(n.End), index: int(c.ID), pattern: pattern})
+			n := &tree.Nodes[c.Node]
+			w.caps = append(w.caps, rawCapture{start: int(n.Start), end: int(n.End), index: int32(c.ID), pattern: int32(pattern), root: root})
 		}
 		if q.compiledQuery.patterns[pattern].holds(w.caps, src) {
-			f(pattern, w.caps)
+			f(pattern, root, w.caps)
 		}
 		return nil
 	})

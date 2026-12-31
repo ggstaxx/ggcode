@@ -49,6 +49,13 @@ func (a *Array[T]) Reserve(n uint32) {
 // scanners delete and refill their arrays before every token.
 func (a *Array[T]) Delete() { a.Contents, a.Size, a.Capacity = a.Contents[:0], 0, 0 }
 
+// Renew makes a a copy of b in the memory of a.
+func (a *Array[T]) Renew(b Array[T]) {
+	a.Delete()
+	a.Reserve(b.Size)
+	a.Size = uint32(copy(a.Contents, b.Contents[:b.Size]))
+}
+
 // Init is array_init.
 func (a *Array[T]) Init() { *a = Array[T]{} }
 

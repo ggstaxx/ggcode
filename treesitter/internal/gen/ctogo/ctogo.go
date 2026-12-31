@@ -201,7 +201,21 @@ func Translate(clang, file, pkg string) (src []byte, err error) {
 		}
 		code.WriteString(")\n\n")
 	}
-	fmt.Fprintf(&code, adapter, payload)
+	reset, first, value := "", "", ""
+	if p := payload.root(); p.elem != nil && p.elem.root().rec != nil {
+		// In C, what deserialize forgets to reset stays as an earlier scan left
+		// it. Here a scan must only depend on the state it is given.
+		var arrays, renewed strings.Builder
+		for _, f := range p.elem.root().rec.fields {
+			if r := f.t.root().rec; r != nil && r.array {
+				fmt.Fprintf(&arrays, "%s := p.%[1]s\n", f.name)
+				fmt.Fprintf(&renewed, "%s.Renew(s.first.%[1]s)\np.%[1]s = %[1]s\n", f.name)
+			}
+		}
+		reset = "p := s.payload\n" + arrays.String() + "*p = s.first\n" + renewed.String()
+		first, value = "first "+p.elem.String()+" // a new scanner\n", ", first: *entry_create()"
+	}
+	fmt.Fprintf(&code, adapter, payload, first, value, reset)
 
 	// Declare the structs that the code mentions, and those they mention.
 	var types strings.Builder
@@ -239,13 +253,13 @@ var marker = regexp.MustCompile("\x00[^\x00]*\x00\n")
 
 const adapter = `type external struct {
 	payload %s
-	buf     [stateSize + 16]byte // some scanners write a little too far
+	%sbuf     [stateSize + 16]byte // some scanners write a little too far
 }
 
 const stateSize = 1024
 
 // NewScanner returns the external scanner of the grammar.
-func NewScanner() lr.Scanner { return &external{payload: entry_create()} }
+func NewScanner() lr.Scanner { return &external{payload: entry_create()%s} }
 
 func (s *external) Scan(l *lr.Lexer, valid []bool) bool {
 	return entry_scan(s.payload, l, valid)
@@ -257,6 +271,6 @@ func (s *external) Append(b []byte) []byte {
 }
 
 func (s *external) Restore(state []byte) {
-	entry_deserialize(s.payload, state, uint32(len(state)))
+	%s	entry_deserialize(s.payload, state, uint32(len(state)))
 }
 `

@@ -45,6 +45,16 @@ type Parser struct {
 		token, external, pos uint32
 	}
 	flat flattener
+
+	// The token that reductions happen on, or 0 at the end of an extra rule,
+	// and whether it was read in the state on top of the stack.
+	look  uint32
+	clean bool
+
+	last uint32 // how far any version has got
+	fork fork
+	old  previous
+	size int // of the forest after the last Parse
 }
 
 // Parse parses src completely; invalid parts become error nodes. The tree
@@ -54,18 +64,29 @@ func (p *Parser) Parse(lang *Language, src string, t *Tree) error {
 		return ErrTooLong
 	}
 	p.lang = lang
-	p.lexer = Lexer{text: src}
 	p.scanner = nil
 	if lang.newScanner != nil {
 		p.scanner = lang.newScanner()
 	}
 	p.forest.reset(lang)
+	p.old.root, p.old.active = 0, false
+	if err := p.run(src); err != nil {
+		return err
+	}
+	p.flat.run(&p.forest, p.finished, t)
+	p.old.root, p.old.text, p.size = p.finished, src, len(p.forest.nodes)
+	return nil
+}
+
+// run parses src and leaves the result in p.finished.
+func (p *Parser) run(src string) error {
+	p.lexer = Lexer{text: src}
 	p.stack.trees = &p.forest
 	p.stack.reset()
 	p.finished, p.accepted, p.steps, p.err = 0, 0, 0, nil
 	p.cached.token = 0
+	p.fork, p.last = fork{}, 0
 
-	last := uint32(0)
 	for {
 		for v := 0; v < len(p.stack.heads); v++ {
 			for p.stack.heads[v].status == headActive {
@@ -74,8 +95,8 @@ func (p *Parser) Parse(lang *Language, src string, t *Tree) error {
 					return p.err
 				}
 				pos := p.stack.top(v).pos.bytes
-				if pos > last || v > 0 && pos == last {
-					last = pos
+				if pos > p.last || v > 0 && pos == p.last {
+					p.last = pos
 					break
 				}
 			}
@@ -84,11 +105,13 @@ func (p *Parser) Parse(lang *Language, src string, t *Tree) error {
 		if p.err != nil {
 			return p.err
 		}
+		if p.fork.open && len(p.stack.heads) == 1 {
+			p.endFork()
+		}
 		if p.finished != 0 && p.forest.nodes[p.finished].cost < best || len(p.stack.heads) == 0 {
 			break
 		}
 	}
-	p.flat.run(&p.forest, p.finished, t)
 	if p.Check != nil {
 		return p.Check(p.steps)
 	}
@@ -112,19 +135,31 @@ func (p *Parser) advance(v int) {
 	pos := s.top(v).pos.bytes
 	external := s.heads[v].external
 
-	look := p.cachedToken(state, pos, external)
+	lexState := s.lexState(v)
+	look := p.cachedToken(lexState, pos, external)
 	var c cell
+	from := state // where the action c is from
+	choose := func() {
+		sym := f.nodes[look].sym
+		c = l.cell(lexState, sym)
+		if from = lexState; lexState != state && !l.mustShift(c) {
+			// The first token after a node that was reused, apart from extras.
+			c, from = l.cell(state, sym), state
+		}
+	}
 	needToken := look == 0
-	if !needToken {
-		c = l.cell(state, f.nodes[look].sym)
+	if p.clean = false; !needToken {
+		choose()
 	}
 	for {
 		if needToken {
 			needToken = false
-			look = p.lex(v, state)
+			lexState = s.lexState(v)
+			look = p.lex(v, lexState)
+			p.clean = true
 			if look != 0 {
 				p.cached.token, p.cached.external, p.cached.pos = look, external, pos
-				c = l.cell(state, f.nodes[look].sym)
+				choose()
 			} else {
 				// At the end of an extra rule the only action is filed under the
 				// end of input.
@@ -134,7 +169,12 @@ func (p *Parser) advance(v int) {
 		if !p.tick(1) {
 			return
 		}
+		p.look = look
 		reduced, version := false, -1
+		only := c.choices == 1 && len(s.heads) == 1
+		if !only {
+			p.beginFork(s.heads[v].node)
+		}
 		for _, a := range l.actionsOf(c) {
 			switch a.kind {
 			case actShift, actShiftExtra:
@@ -146,14 +186,26 @@ func (p *Parser) advance(v int) {
 					next = state
 				}
 				look = f.withExtra(look, a.kind == actShiftExtra)
+				p.settleToken(&f.nodes[look], pos)
+				lexAs := s.top(v).lexAs
+				if a.kind == actShift {
+					lexAs = 0
+					if only && p.old.active {
+						if id := p.reuse(v, from, look); id != 0 {
+							p.shiftOld(v, id)
+							return
+						}
+					}
+				}
 				s.push(v, look, next)
+				s.top(v).lexAs = lexAs
 				if f.nodes[look].flags&fromScanner != 0 {
 					s.heads[v].external = look
 				}
 				return
 			case actReduce:
 				reduced = true
-				if c.count == 1 && len(s.heads) == 1 && p.reduceOnly(a, look == 0) {
+				if only && p.reduceOnly(a, look == 0) {
 					version = v
 				} else if to := p.reduce(v, a, look == 0); to >= 0 {
 					version = to
@@ -196,6 +248,7 @@ func (p *Parser) advance(v int) {
 					word.flags |= isNamed
 				}
 				look = f.add(word)
+				p.clean = false
 				continue
 			}
 		}
@@ -208,6 +261,23 @@ func (p *Parser) advance(v int) {
 		h.countAtError = s.top(v).count
 		return
 	}
+}
+
+// shiftOld pushes node id of the previous tree.
+func (p *Parser) shiftOld(v int, id uint32) {
+	s := &p.stack
+	n := &p.forest.nodes[id]
+	top := s.top(v)
+	next, lexAs := top.state, top.lexAs
+	if n.flags&isExtra == 0 {
+		next, lexAs = p.lang.next(top.state, n.sym), n.after
+	}
+	s.push(v, id, next)
+	s.top(v).lexAs = lexAs
+	if n.flags&fromScanner != 0 {
+		s.heads[v].external = p.forest.lastExternal(id)
+	}
+	p.cached.token = 0
 }
 
 func (p *Parser) cachedToken(state uint16, pos, external uint32) uint32 {
@@ -248,8 +318,9 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 	var badStart, badEnd span
 	var scannerState uint32
 	var sym uint16
+	var need uint32
 	flags := nodeFlags(0)
-	l.pos = start
+	l.pos, l.read, l.column = start, 0, false
 	for {
 		at := l.pos
 		if mode.external != 0 {
@@ -267,6 +338,9 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 				if l.end.bytes <= at.bytes && !changed {
 					// Empty tokens that change nothing would repeat forever.
 					next := lang.next(state, sym)
+					if n := p.stack.top(v); n.link.tree == 0 || n.pos == p.stack.nodes[n.link.node].pos {
+						need = needAll // it may depend on more than the last node
+					}
 					if inError || next == state || !p.stack.advancedSinceError(v) {
 						found = false
 					}
@@ -308,11 +382,13 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 		}
 	}
 	if skipped {
-		return f.token(symError, badStart.sub(start), badEnd.sub(badStart), state, 0)
+		t := f.token(symError, badStart.sub(start), badEnd.sub(badStart), state, 0)
+		f.nodes[t].entry = f.nodes[external].scanner
+		return t
 	}
+	end := l.end.bytes
 	pad, size := l.start.sub(start), l.end.sub(l.start)
 	if flags&fromScanner == 0 && sym == lang.word && sym != 0 {
-		end := l.end.bytes
 		l.pos = l.start
 		if kw, ok := lang.keywords.match(lang, l, 0); ok {
 			flags |= isKeyword
@@ -321,7 +397,17 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 			}
 		}
 	}
+	if l.column {
+		flags |= usesColumn
+	}
+	if p.fork.open {
+		p.fork.read = max(p.fork.read, l.read)
+		p.fork.column = p.fork.column || l.column
+		need = max(need, needFork)
+	}
 	t := f.token(sym, pad, size, state, flags)
+	f.nodes[t].entry = f.nodes[external].scanner
+	f.nodes[t].reach, f.nodes[t].need = max(l.read, end)-end, need
 	if flags&fromScanner != 0 {
 		f.nodes[t].scanner = scannerState
 	}
@@ -362,11 +448,21 @@ func (p *Parser) reduceOnly(a action, endOfExtra bool) bool {
 	}
 	n.prec += int32(a.dynamic)
 	n.state = state
+	var lexAs uint16
+	if n.flags&isExtra != 0 {
+		if lexAs = s.nodes[at].lexAs; lexAs != 0 {
+			n.state = lexAs
+		}
+	}
+	slices.Reverse(p.extras)
+	p.settle(n, p.extras)
+	p.fork.reached(at)
 	h.node = at
 	s.forget(at)
 	s.push(0, parent, next)
-	for i := len(p.extras) - 1; i >= 0; i-- {
-		s.push(0, p.extras[i], next)
+	s.top(0).lexAs = lexAs
+	for _, t := range p.extras {
+		s.push(0, t, next)
 	}
 	return true
 }
@@ -392,6 +488,9 @@ func (p *Parser) reduce(v int, a action, endOfExtra bool) int {
 		}
 	}
 	pop := s.walk(v, popCount, int(a.count))
+	for _, slice := range pop {
+		p.fork.reached(s.heads[slice.version].node)
+	}
 	removed := 0
 	for i := 0; i < len(pop); i++ {
 		slice := pop[i]
@@ -424,7 +523,13 @@ func (p *Parser) reduce(v int, a action, endOfExtra bool) int {
 		}
 		n.prec += int32(a.dynamic)
 		n.state = state
+		lexAs := uint16(0)
+		if n.flags&isExtra != 0 {
+			lexAs = s.top(version).lexAs
+		}
+		p.settle(n, p.extras)
 		s.push(version, parent, next)
+		s.top(version).lexAs = lexAs
 		for _, t := range p.extras {
 			s.push(version, t, next)
 		}
@@ -554,6 +659,8 @@ func (p *Parser) reduceAll(start int, sym uint16) bool {
 func (p *Parser) handleError(v int, look uint32) {
 	s, l, f := &p.stack, p.lang, &p.forest
 	before := len(s.heads)
+	p.beginFork(0) // recovery looks at the whole stack
+	p.fork.reached(0)
 	p.reduceAll(v, 0)
 	count := len(s.heads)
 	leaf := f.nodes[look].leaf
@@ -604,6 +711,8 @@ func (l *Language) reducesOn(state, sym uint16) bool {
 func (p *Parser) recover(v int, look uint32) {
 	s, l, f := &p.stack, p.lang, &p.forest
 	before := len(s.heads)
+	p.beginFork(0)
+	p.fork.reached(0)
 	pos := s.top(v).pos
 	since := s.countSinceError(v)
 	cost := s.errorCost(v)

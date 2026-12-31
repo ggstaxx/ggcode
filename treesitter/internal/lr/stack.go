@@ -19,7 +19,8 @@ type stackNode struct {
 	prec  int32
 	more  uint32 // index into stack.more of further links, plus one
 	state uint16
-	base  bool // the bottom of the stack
+	lexAs uint16 // state in which to read the next token, if not in state
+	base  bool   // the bottom of the stack
 }
 
 type headStatus uint8
@@ -68,6 +69,15 @@ func (s *stack) reset() {
 
 func (s *stack) top(v int) *stackNode { return &s.nodes[s.heads[v].node] }
 
+// lexState returns the state in which version v reads its next token.
+func (s *stack) lexState(v int) uint16 {
+	n := s.top(v)
+	if n.lexAs != 0 {
+		return n.lexAs
+	}
+	return n.state
+}
+
 func (s *stack) links(n *stackNode) int {
 	switch {
 	case n.base:
@@ -89,7 +99,7 @@ func (s *stack) push(v int, tree uint32, state uint16) {
 	h := &s.heads[v]
 	n := s.nodes[h.node]
 	n.link = stackLink{h.node, tree}
-	n.more, n.base, n.state = 0, false, state
+	n.more, n.base, n.state, n.lexAs = 0, false, state, 0
 	if tree != 0 {
 		t := &s.trees.nodes[tree]
 		n.pos = n.pos.add(t.pad).add(t.size)

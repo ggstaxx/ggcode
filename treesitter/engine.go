@@ -172,16 +172,21 @@ type tsLanguage struct {
 func (l *tsLanguage) Info() syntax.LanguageInfo { return l.cfg.Info }
 
 func (l *tsLanguage) Open() syntax.Session {
-	return &tsSession{engine: l.engine, langID: l.cfg.ID}
+	return &tsSession{engine: l.engine, doc: document{lang: l.cfg.ID}}
 }
 
 type tsSession struct {
 	engine *Engine
-	langID LanguageID
+
+	mu     sync.Mutex
+	doc    document
 	closed bool
 }
 
+// Update implements syntax.Session. It finds out by itself what has changed.
 func (s *tsSession) Update(ctx context.Context, text syntax.Text, _ []syntax.InputEdit) (syntax.Highlights, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrClosed
 	}
@@ -194,16 +199,17 @@ func (s *tsSession) Update(ctx context.Context, text syntax.Text, _ []syntax.Inp
 	if text == nil || text.Len() == 0 {
 		return syntax.SpansOf(0, nil), nil
 	}
-	src := []byte(syntax.TextString(text))
-	spans, err := s.engine.highlightWithLang(ctx, s.langID, src, 0, len(src), 0)
-	if err != nil {
+	if err := s.doc.update(ctx, s.engine, syntax.TextString(text), 0); err != nil {
 		return nil, err
 	}
-	return syntax.SpansOf(len(src), spans), nil
+	return syntax.SpansOf(text.Len(), s.doc.spans), nil
 }
 
 func (s *tsSession) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.closed = true
+	s.doc = document{}
 	return nil
 }
 
@@ -266,37 +272,17 @@ func (e *Engine) highlightWithLang(ctx context.Context, langID LanguageID, src [
 	}
 
 	// Recursively highlight injected sub-ranges and overlay them onto outer spans.
-	for _, inj := range injs {
-		if err := ctx.Err(); err != nil {
+	var inner overlay
+	for _, p := range injectedParts(langID, injs, from, to) {
+		sub, err := e.highlightWithLang(ctx, p.lang, src[p.start:p.end], from-p.start, to-p.start, depth+1)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		if inj.end <= inj.start || inj.start >= to || inj.end <= from {
-			continue
+		if err == nil {
+			spans = inner.add(spans, sub, p.start)
 		}
-		target, ok := Lookup(syntax.DocumentSpec{Language: inj.language})
-		if !ok || target.ID == langID {
-			continue
-		}
-		subSrc := src[inj.start:inj.end]
-		subFrom := max(0, from-inj.start)
-		subTo := min(len(subSrc), to-inj.start)
-		subSpans, subErr := e.highlightWithLang(ctx, target.ID, subSrc, subFrom, subTo, depth+1)
-		if subErr != nil {
-			if errors.Is(subErr, context.Canceled) || errors.Is(subErr, context.DeadlineExceeded) {
-				return nil, subErr
-			}
-			continue
-		}
-		if len(subSpans) == 0 {
-			continue
-		}
-		for i := range subSpans {
-			subSpans[i].Start += inj.start
-			subSpans[i].End += inj.start
-		}
-		spans = overlaySpans(spans, subSpans)
 	}
-	return syntax.NormalizeSpans(spans, len(src)), nil
+	return syntax.NormalizeSpans(inner.flush(spans), len(src)), nil
 }
 
 // overlaySpans replaces any outer span bytes covered by inner spans with the
