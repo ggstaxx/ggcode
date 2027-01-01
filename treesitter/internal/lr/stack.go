@@ -60,8 +60,9 @@ type stack struct {
 	trees     *forest
 	slices    []stackSlice
 	iters     []stackIter
-	treeArena []uint32   // backing store for stackSlice.trees during walk
-	freeTrees [][]uint32 // recycled stackIter.trees buffers
+	treeArena   []uint32         // backing store for stackSlice.trees during walk
+	freeTrees   [][]uint32       // recycled stackIter.trees buffers
+	freeSummary [][]summaryEntry // recycled stackHead.summary buffers
 
 	// Links normally lead to older nodes, except where versions merged:
 	// linkedTo is the newest node that a node from linkedFrom on leads to.
@@ -71,12 +72,13 @@ type stack struct {
 func (s *stack) reset() {
 	s.nodes = append(s.nodes[:0], stackNode{base: true, state: 1})
 	s.more = s.more[:0]
-	var summary []summaryEntry
-	if len(s.heads) > 0 {
-		summary = s.heads[0].summary[:0]
+	for i := range s.heads {
+		if cap(s.heads[i].summary) > 0 && len(s.freeSummary) < maxVersions+maxVersionsExtra {
+			s.freeSummary = append(s.freeSummary, s.heads[i].summary[:0])
+		}
 	}
 	clear(s.heads)
-	s.heads = append(s.heads[:0], stackHead{summary: summary})
+	s.heads = append(s.heads[:0], stackHead{})
 	s.treeArena = s.treeArena[:0]
 	s.linkedFrom, s.linkedTo = ^uint32(0), 0
 }
@@ -171,7 +173,12 @@ func (s *stack) advancedSinceError(v int) bool {
 	return false
 }
 
-func (s *stack) remove(v int) { s.heads = slices.Delete(s.heads, v, v+1) }
+func (s *stack) remove(v int) {
+	if sum := s.heads[v].summary; cap(sum) > 0 && len(s.freeSummary) < maxVersions+maxVersionsExtra {
+		s.freeSummary = append(s.freeSummary, sum[:0])
+	}
+	s.heads = slices.Delete(s.heads, v, v+1)
+}
 
 // replace moves version from over version to.
 func (s *stack) replace(from, to int) {
@@ -180,8 +187,11 @@ func (s *stack) replace(from, to int) {
 	}
 	if s.heads[from].summary == nil {
 		s.heads[from].summary = s.heads[to].summary
+	} else if sum := s.heads[to].summary; cap(sum) > 0 && len(s.freeSummary) < maxVersions+maxVersionsExtra {
+		s.freeSummary = append(s.freeSummary, sum[:0])
 	}
 	s.heads[to] = s.heads[from]
+	s.heads[from].summary = nil
 	s.remove(from)
 }
 
@@ -321,7 +331,12 @@ func (s *stack) walk(v int, mode popMode, goal int) []stackSlice {
 	s.iters = append(s.iters[:0], stackIter{node: s.heads[v].node, trees: s.allocIterTrees(nil)})
 	var summary []summaryEntry
 	if mode == popSummary {
-		summary = s.heads[v].summary[:0]
+		if cap(s.heads[v].summary) > 0 {
+			summary = s.heads[v].summary[:0]
+		} else if n := len(s.freeSummary); n > 0 {
+			summary = s.freeSummary[n-1][:0]
+			s.freeSummary = s.freeSummary[:n-1]
+		}
 	}
 	found := false
 	for len(s.iters) > 0 {

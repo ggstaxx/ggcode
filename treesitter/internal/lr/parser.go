@@ -37,10 +37,12 @@ type Parser struct {
 
 	finished    uint32 // root of the best complete tree
 	accepted    int
-	extras      []uint32 // popped from the end of a rule
-	otherExtras []uint32
-	reductions  []action
-	steps       int
+	extras        []uint32 // popped from the end of a rule
+	otherExtras   []uint32
+	reductions    []action
+	recoverSlices []stackSlice
+	recoverTrees  []uint32
+	steps         int
 	err         error
 
 	// The last token read, which other stack versions may want too.
@@ -858,7 +860,9 @@ func (p *Parser) recover(v int, look uint32) {
 	if c := l.cell(1, sym); c.count > 0 && l.actions[c.first+uint32(c.count)-1].kind == actShiftExtra {
 		look = f.withExtra(look, true)
 	}
-	skipped := f.node(symErrorRepeat, []uint32{look}, 0)
+	firstKid := uint32(len(f.kids))
+	f.kids = append(f.kids, look)
+	skipped := f.nodeAt(symErrorRepeat, firstKid, 0)
 	if since > 0 {
 		// Join it with the tokens skipped before.
 		if pop := s.walk(v, popCount, 1); len(pop) > 0 {
@@ -867,7 +871,10 @@ func (p *Parser) recover(v int, look uint32) {
 				s.remove(first.version + 1)
 			}
 			s.replace(first.version, v)
-			skipped = f.node(symErrorRepeat, append(first.trees, skipped), 0)
+			firstKid := uint32(len(f.kids))
+			f.kids = append(f.kids, first.trees...)
+			f.kids = append(f.kids, skipped)
+			skipped = f.nodeAt(symErrorRepeat, firstKid, 0)
 		}
 	}
 	s.push(v, skipped, 0)
@@ -881,7 +888,8 @@ func (p *Parser) recover(v int, look uint32) {
 func (p *Parser) recoverTo(v, depth int, goal uint16) bool {
 	s, f := &p.stack, &p.forest
 	previous := -1
-	for _, slice := range slices.Clone(s.walk(v, popCount, depth)) {
+	p.recoverSlices = append(p.recoverSlices[:0], s.walk(v, popCount, depth)...)
+	for _, slice := range p.recoverSlices {
 		if slice.version == previous {
 			continue
 		}
@@ -892,7 +900,11 @@ func (p *Parser) recoverTo(v, depth int, goal uint16) bool {
 		trees := slice.trees
 		if errs := s.popErrorTree(slice.version); len(errs) > 0 {
 			if kids := f.children(errs[0]); len(kids) > 0 {
-				trees = append([]uint32{f.node(symErrorRepeat, slices.Clone(kids), 0)}, trees...)
+				// Copy kids out of f.kids before appending to f.kids.
+				p.recoverTrees = append(p.recoverTrees[:0], kids...)
+				errRep := f.node(symErrorRepeat, p.recoverTrees, 0)
+				p.recoverTrees = append(append(p.recoverTrees[:0], errRep), trees...)
+				trees = p.recoverTrees
 			}
 		}
 		trees, p.extras = f.splitExtras(trees, p.extras)
