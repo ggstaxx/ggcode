@@ -136,6 +136,19 @@ type worker struct {
 	sortBuf []rawCapture
 	open    []int32
 	spans   []syntax.Span
+
+	// Per-run matching state and bound callbacks avoid allocating escaping
+	// closures on every Matcher.Run call.
+	hlReport  func(int, uint32, []lr.Capture) error
+	injReport func(int, uint32, []lr.Capture) error
+	runQuery  *grammarQuery
+	runTree   *lr.Tree
+	runSrc    string
+	runFrom   int
+	runTo     int
+	runSet    *langSet
+	runCaps   []rawCapture
+	runInjs   []injectionRange
 }
 
 // budget enforces the step limit, wall-clock timeout, and context cancellation
@@ -221,18 +234,13 @@ func (w *worker) highlightInto(set *langSet, b *budget, id LanguageID, src strin
 	if err := w.parser.Parse(l.load(), src, &w.tree); err != nil {
 		return nil, nil, err
 	}
-	w.out = w.out[:0]
-	err = w.run(highlights, &w.tree, src, from, to, nil, nil, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {
-		w.out = highlights.appendCaptures(w.out, caps, from, to)
-	})
+	w.out, err = w.runHighlights(highlights, &w.tree, src, from, to, nil, nil, w.out[:0])
 	if err != nil {
 		return nil, nil, err
 	}
 	spans = w.resolve(w.out, highlights.tokens)
 	if wantInjections && injections != nil {
-		err = w.run(injections, &w.tree, src, from, to, nil, nil, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
-			injs = injections.appendInjections(set, injs, pattern, root, caps, nodes, &w.tree, src)
-		})
+		injs, err = w.runInjections(set, injections, &w.tree, src, from, to, nil, nil, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -240,21 +248,62 @@ func (w *worker) highlightInto(set *langSet, b *budget, id LanguageID, src strin
 	return spans, injs, nil
 }
 
-// run calls f for the matches whose predicates hold. See lr.Matcher.Run for
-// segments and skip.
-func (w *worker) run(q *grammarQuery, tree *lr.Tree, src string, from, to int, segments []lr.Segment, skip func(lr.Segment), f func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture)) error {
+func (w *worker) onHighlightMatch(pattern int, root uint32, captures []lr.Capture) error {
+	w.caps = w.caps[:0]
+	nodes := w.runTree.Nodes
+	for _, c := range captures {
+		n := &nodes[c.Node]
+		w.caps = append(w.caps, rawCapture{start: n.Start, end: n.End, root: root, index: c.ID, pattern: uint16(pattern)})
+	}
+	if w.runQuery.compiledQuery.patterns[pattern].holds(w.caps, w.runSrc) {
+		w.runCaps = w.runQuery.appendCaptures(w.runCaps, w.caps, w.runFrom, w.runTo)
+	}
+	return nil
+}
+
+func (w *worker) onInjectionMatch(pattern int, root uint32, captures []lr.Capture) error {
+	w.caps = w.caps[:0]
+	nodes := w.runTree.Nodes
+	for _, c := range captures {
+		n := &nodes[c.Node]
+		w.caps = append(w.caps, rawCapture{start: n.Start, end: n.End, root: root, index: c.ID, pattern: uint16(pattern)})
+	}
+	if w.runQuery.compiledQuery.patterns[pattern].holds(w.caps, w.runSrc) {
+		w.runInjs = w.runQuery.appendInjections(w.runSet, w.runInjs, pattern, root, w.caps, captures, w.runTree, w.runSrc)
+	}
+	return nil
+}
+
+// runHighlights runs a highlight query, appending matches into dst (and
+// w.runCaps during any skip callback).
+func (w *worker) runHighlights(q *grammarQuery, tree *lr.Tree, src string, from, to int, segments []lr.Segment, skip func(lr.Segment), dst []rawCapture) ([]rawCapture, error) {
 	if !q.Local() {
 		segments = nil
 	}
-	return w.matcher.Run(q.Query, tree, from, to, segments, skip, func(pattern int, root uint32, captures []lr.Capture) error {
-		w.caps = w.caps[:0]
-		for _, c := range captures {
-			n := &tree.Nodes[c.Node]
-			w.caps = append(w.caps, rawCapture{start: n.Start, end: n.End, root: root, index: c.ID, pattern: uint16(pattern)})
-		}
-		if q.compiledQuery.patterns[pattern].holds(w.caps, src) {
-			f(pattern, root, w.caps, captures)
-		}
-		return nil
-	})
+	if w.hlReport == nil {
+		w.hlReport = w.onHighlightMatch
+	}
+	w.runQuery, w.runTree, w.runSrc = q, tree, src
+	w.runFrom, w.runTo, w.runCaps = from, to, dst
+	err := w.matcher.Run(q.Query, tree, from, to, segments, skip, w.hlReport)
+	out := w.runCaps
+	w.runQuery, w.runTree, w.runSrc, w.runCaps = nil, nil, "", nil
+	return out, err
+}
+
+// runInjections runs an injection query, appending matches into dst (and
+// w.runInjs during any skip callback).
+func (w *worker) runInjections(set *langSet, q *grammarQuery, tree *lr.Tree, src string, from, to int, segments []lr.Segment, skip func(lr.Segment), dst []injectionRange) ([]injectionRange, error) {
+	if !q.Local() {
+		segments = nil
+	}
+	if w.injReport == nil {
+		w.injReport = w.onInjectionMatch
+	}
+	w.runSet, w.runQuery, w.runTree, w.runSrc = set, q, tree, src
+	w.runInjs = dst
+	err := w.matcher.Run(q.Query, tree, from, to, segments, skip, w.injReport)
+	out := w.runInjs
+	w.runSet, w.runQuery, w.runTree, w.runSrc, w.runInjs = nil, nil, nil, "", nil
+	return out, err
 }

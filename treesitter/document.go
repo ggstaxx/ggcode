@@ -336,9 +336,8 @@ func (w *worker) highlightAgain(set *langSet, b *budget, d *document, src string
 	p.trees[0], p.trees[1] = p.trees[1], p.trees[0]
 	tree := &p.trees[0]
 
-	captures := p.spareCaps[:0]
 	k := 0
-	err = w.run(highlights, tree, src, 0, len(src), segments, func(s lr.Segment) {
+	captures, err := w.runHighlights(highlights, tree, src, 0, len(src), segments, func(s lr.Segment) {
 		endRoot := s.Old + s.To - s.From
 		for k < len(p.captures) && p.captures[k].root < s.Old {
 			k++
@@ -348,37 +347,32 @@ func (w *worker) highlightAgain(set *langSet, b *budget, d *document, src string
 			k++
 		}
 		if count := k - start; count > 0 {
-			base := len(captures)
-			if cap(captures) < base+count {
-				captures = slices.Grow(captures, count)
+			base := len(w.runCaps)
+			if cap(w.runCaps) < base+count {
+				w.runCaps = slices.Grow(w.runCaps, count)
 			}
-			captures = captures[:base+count]
+			w.runCaps = w.runCaps[:base+count]
 			off := uint32(s.Offset)
-			shift16.Copy(captures[base:], p.captures[start:k], off, off, s.From-s.Old)
+			shift16.Copy(w.runCaps[base:], p.captures[start:k], off, off, s.From-s.Old)
 		}
-	}, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {
-		captures = highlights.appendCaptures(captures, caps, 0, len(src))
-	})
+	}, p.spareCaps[:0])
 	if err != nil {
 		return nil, nil, err
 	}
 	p.captures, p.spareCaps = captures, p.captures
 
 	if wantInjections && injections != nil {
-		injs = p.spareInjs[:0]
 		k := 0
-		err = w.run(injections, tree, src, 0, len(src), segments, func(s lr.Segment) {
+		injs, err = w.runInjections(set, injections, tree, src, 0, len(src), segments, func(s lr.Segment) {
 			for k < len(p.injections) && p.injections[k].root < s.Old {
 				k++
 			}
 			for ; k < len(p.injections) && p.injections[k].root < s.Old+s.To-s.From; k++ {
 				i := p.injections[k]
 				i.start, i.end, i.root = i.start+s.Offset, i.end+s.Offset, i.root-s.Old+s.From
-				injs = append(injs, i)
+				w.runInjs = append(w.runInjs, i)
 			}
-		}, func(pattern int, root uint32, caps []rawCapture, nodes []lr.Capture) {
-			injs = injections.appendInjections(set, injs, pattern, root, caps, nodes, tree, src)
-		})
+		}, p.spareInjs[:0])
 		if err != nil {
 			return nil, nil, err
 		}
