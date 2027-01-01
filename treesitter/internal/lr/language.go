@@ -119,7 +119,9 @@ type Language struct {
 	Name string
 
 	symbols     []symbolInfo
-	fields      []string // 1-based
+	symPublic   []uint16    // symbols[i].public packed for L1-resident flattening
+	symFlags    []nodeFlags // isVisible|isNamed for symbols[i]
+	fields      []string    // 1-based
 	productions []production
 	tokens      int // symbols below this are tokens
 	word        uint16
@@ -221,6 +223,20 @@ func decode(data []byte) (*Language, error) {
 		}
 		return s
 	})
+	l.symPublic = make([]uint16, len(l.symbols))
+	l.symFlags = make([]nodeFlags, len(l.symbols))
+	for i := range l.symbols {
+		s := &l.symbols[i]
+		l.symPublic[i] = s.public
+		var sf nodeFlags
+		if s.visible {
+			sf |= isVisible
+		}
+		if s.named {
+			sf |= isNamed
+		}
+		l.symFlags[i] = sf
+	}
 	l.fields = list(r, r.string)
 	if len(l.fields) > int(nodeFieldMask) {
 		return nil, errors.New("too many fields")
@@ -501,6 +517,16 @@ func (l *Language) next(state, sym uint16) uint16 {
 func (l *Language) isReserved(state, sym uint16) bool {
 	_, ok := slices.BinarySearch(l.reserved[l.modes[state].reserved], sym)
 	return ok
+}
+
+func (l *Language) symbolFlags(sym uint16) nodeFlags {
+	switch sym {
+	case symError:
+		return isVisible | isNamed
+	case symErrorRepeat:
+		return 0
+	}
+	return l.symFlags[sym]
 }
 
 func (l *Language) visibleNamed(sym uint16) (visible, named bool) {

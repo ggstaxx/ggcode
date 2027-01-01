@@ -88,38 +88,144 @@ type flatFrame struct {
 	pos   uint32
 }
 
+// Compile-time check that (isNamed, isExtra, isMissing) == (Named, Extra, Missing) << 1
+// so flattener can convert nodeFlags to NodeFlags without branches.
+var _ [0]struct{} = [isNamed>>1 ^ nodeFlags(Named)]struct{}{}
+var _ [0]struct{} = [isExtra>>1 ^ nodeFlags(Extra)]struct{}{}
+var _ [0]struct{} = [isMissing>>1 ^ nodeFlags(Missing)]struct{}{}
+
 func (w *flattener) run(f *forest, root uint32, t *Tree) {
-	t.Nodes = t.Nodes[:0]
-	w.stack, w.segments = w.stack[:0], w.segments[:0]
-	w.enter(f, root, 0, 0, 0, t)
-	for len(w.stack) > 0 {
-		top := &w.stack[len(w.stack)-1]
-		n := &f.nodes[top.node]
-		if top.child == n.count {
-			if top.out >= 0 {
-				t.Nodes[top.out].Next = uint32(len(t.Nodes))
-			}
-			w.stack = w.stack[:len(w.stack)-1]
-			continue
-		}
-		id := f.kids[n.first+top.child]
-		c := &f.nodes[id]
-		pos := top.pos
-		if top.child > 0 {
-			pos += c.pad.bytes
-		}
-		top.pos = pos + c.size.bytes
-		top.child++
-		var alias, field uint16
-		if c.flags&isExtra == 0 {
-			alias, field = f.lang.roles(n.production, top.index, top.field)
-			top.index++
-		}
-		if w.old != nil && id < w.limit && c.flags&isKept != 0 && w.copy(c, id, alias, field, pos, t) {
-			continue
-		}
-		w.enter(f, id, alias, field, pos, t)
+	nodes := f.nodes
+	kids := f.kids
+	symPublic := f.lang.symPublic
+	symFlags := f.lang.symFlags
+	prods := f.lang.productions
+
+	rn := &nodes[root]
+	if need := int(rn.descendants) + 1; cap(t.Nodes) < need {
+		t.Nodes = make([]Node, 0, need)
 	}
+	outNodes := t.Nodes[:0]
+	stack := w.stack[:0]
+	w.segments = w.segments[:0]
+
+	// Emit root node.
+	{
+		pos := rn.pad.bytes
+		out := int32(-1)
+		if rn.flags&isVisible != 0 {
+			out = 0
+			sym := rn.sym
+			if sym != symError {
+				sym = symPublic[sym]
+			}
+			flags := uint16(rn.flags>>1) & 0x7
+			outNodes = append(outNodes, Node{
+				Start:  pos,
+				End:    pos + rn.size.bytes,
+				Next:   1,
+				Symbol: sym,
+				meta:   flags << nodeFlagsShift,
+			})
+		}
+		if rn.count > 0 {
+			stack = append(stack, flatFrame{node: root, out: out, pos: pos})
+		}
+	}
+
+	hasOld := w.old != nil
+	limit := w.limit
+
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		n := &nodes[top.node]
+		count := n.count
+		if top.child == count {
+			if top.out >= 0 {
+				outNodes[top.out].Next = uint32(len(outNodes))
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+
+		first := n.first
+		prod := &prods[n.production]
+		aliases := prod.aliases
+		fields := prod.fields
+		hasRoles := len(aliases) > 0 || len(fields) > 0
+
+		for top.child < count {
+			id := kids[first+top.child]
+			c := &nodes[id]
+			pos := top.pos
+			if top.child > 0 {
+				pos += c.pad.bytes
+			}
+			top.pos = pos + c.size.bytes
+			top.child++
+
+			var alias, field uint16
+			if c.flags&isExtra == 0 {
+				idx := top.index
+				top.index = idx + 1
+				field = top.field
+				if hasRoles {
+					if int(idx) < len(aliases) {
+						alias = aliases[idx]
+					}
+					for i := range fields {
+						if e := &fields[i]; uint16(e.child) == idx && !e.inherited {
+							field = e.field
+							break
+						}
+					}
+				}
+			}
+
+			if hasOld && id < limit && c.flags&isKept != 0 {
+				t.Nodes = outNodes
+				if w.copy(c, id, alias, field, pos, t) {
+					outNodes = t.Nodes
+					continue
+				}
+			}
+
+			out := int32(-1)
+			childField := field
+			if alias != 0 || c.flags&isVisible != 0 {
+				out = int32(len(outNodes))
+				flags := uint16(c.flags>>1) & 0x7
+				var sym uint16
+				if alias != 0 {
+					sym = alias
+					if symFlags[alias]&isNamed != 0 {
+						flags |= uint16(Named)
+					} else {
+						flags &^= uint16(Named)
+					}
+				} else if c.sym != symError {
+					sym = symPublic[c.sym]
+				} else {
+					sym = symError
+				}
+				outNodes = append(outNodes, Node{
+					Start:  pos,
+					End:    pos + c.size.bytes,
+					Next:   uint32(out) + 1,
+					Symbol: sym,
+					meta:   (field & nodeFieldMask) | flags<<nodeFlagsShift,
+				})
+				childField = 0
+			}
+			if c.count > 0 {
+				stack = append(stack, flatFrame{node: id, out: out, field: childField, pos: pos})
+				break
+			}
+		}
+	}
+
+	t.Nodes = outNodes
+	w.stack = stack
 }
 
 // copy takes the nodes of id from the previous tree.
@@ -154,39 +260,3 @@ func (w *flattener) copy(n *parseNode, id uint32, alias, field uint16, pos uint3
 	return false
 }
 
-// enter emits node id and arranges for its children to follow. pos is the
-// node's start; for the root it is computed here.
-func (w *flattener) enter(f *forest, id uint32, alias, field uint16, pos uint32, t *Tree) {
-	n := &f.nodes[id]
-	if len(w.stack) == 0 {
-		pos = n.pad.bytes
-	}
-	out := int32(-1)
-	if alias != 0 || n.flags&isVisible != 0 {
-		out = int32(len(t.Nodes))
-		node := Node{Start: pos, End: pos + n.size.bytes, Next: uint32(out) + 1, Symbol: n.sym}
-		named := n.flags&isNamed != 0
-		if alias != 0 {
-			node.Symbol = alias
-			named = f.lang.symbols[alias].named
-		} else if n.sym != symError {
-			node.Symbol = f.lang.symbols[n.sym].public
-		}
-		var flags NodeFlags
-		if named {
-			flags |= Named
-		}
-		if n.flags&isExtra != 0 {
-			flags |= Extra
-		}
-		if n.flags&isMissing != 0 {
-			flags |= Missing
-		}
-		node.meta = (field & nodeFieldMask) | uint16(flags)<<nodeFlagsShift
-		t.Nodes = append(t.Nodes, node)
-		field = 0
-	}
-	if n.count > 0 {
-		w.stack = append(w.stack, flatFrame{node: id, out: out, field: field, pos: pos})
-	}
-}
