@@ -9,6 +9,7 @@ import (
 	"context"
 	"image/color"
 	"io"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -257,13 +258,11 @@ func EditOf(old Text, start, oldEnd int, inserted string) InputEdit {
 }
 
 func advancePoint(p Point, s string) Point {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			p.Row++
-			p.Column = 0
-		} else {
-			p.Column++
-		}
+	if nl := strings.LastIndexByte(s, '\n'); nl >= 0 {
+		p.Row += uint32(strings.Count(s[:nl+1], "\n"))
+		p.Column = uint32(len(s) - nl - 1)
+	} else {
+		p.Column += uint32(len(s))
 	}
 	return p
 }
@@ -276,6 +275,43 @@ type Highlights interface {
 	// Spans appends sorted, disjoint spans overlapping [from, to), clamped to
 	// [from, to), onto dst and returns the extended slice.
 	Spans(dst []Span, from, to int) []Span
+}
+
+type compactSpan struct {
+	start, end uint32
+	token      Token
+	_          uint16
+}
+
+// compactHighlights stores spans in 12 bytes each (half the size of Span) for
+// documents up to 4 GiB.
+type compactHighlights struct {
+	length int
+	spans  []compactSpan
+}
+
+func (h *compactHighlights) Len() int { return h.length }
+
+func (h *compactHighlights) Spans(dst []Span, from, to int) []Span {
+	if h == nil || len(h.spans) == 0 {
+		return dst
+	}
+	from = max(0, min(from, h.length))
+	to = max(from, min(to, h.length))
+	if from >= to {
+		return dst
+	}
+	ufrom, uto := uint32(from), uint32(to)
+	lo := sort.Search(len(h.spans), func(i int) bool { return h.spans[i].end > ufrom })
+	for i := lo; i < len(h.spans) && h.spans[i].start < uto; i++ {
+		s := h.spans[i]
+		start := max(s.start, ufrom)
+		end := min(s.end, uto)
+		if start < end {
+			dst = append(dst, Span{Start: int(start), End: int(end), Token: s.token})
+		}
+	}
+	return dst
 }
 
 type spanHighlights struct {
@@ -311,11 +347,18 @@ func (h *spanHighlights) Spans(dst []Span, from, to int) []Span {
 // caller's slice cannot affect the snapshot.
 func SpansOf(length int, spans []Span) Highlights {
 	if length <= 0 {
-		return &spanHighlights{}
+		return &compactHighlights{}
 	}
 	norm := NormalizeSpans(spans, length)
 	if len(norm) == 0 {
-		return &spanHighlights{length: length}
+		return &compactHighlights{length: length}
+	}
+	if length <= math.MaxUint32 {
+		out := make([]compactSpan, len(norm))
+		for i, s := range norm {
+			out[i] = compactSpan{start: uint32(s.Start), end: uint32(s.End), token: s.Token}
+		}
+		return &compactHighlights{length: length, spans: out}
 	}
 	// Detach from caller's backing array when NormalizeSpans took its zero-alloc fast path.
 	if len(spans) > 0 && &norm[0] == &spans[0] {
@@ -336,11 +379,14 @@ func Shift(h Highlights, edit InputEdit) Highlights {
 	}
 	newLen := oldLen + (edit.NewEnd - edit.OldEnd)
 	if newLen <= 0 {
-		return &spanHighlights{}
+		return &compactHighlights{}
+	}
+	if ch, ok := h.(*compactHighlights); ok && newLen <= math.MaxUint32 {
+		return shiftCompact(ch, edit, newLen)
 	}
 	src := h.Spans(nil, 0, oldLen)
 	if len(src) == 0 {
-		return &spanHighlights{length: newLen}
+		return &compactHighlights{length: newLen}
 	}
 	delta := edit.NewEnd - edit.OldEnd
 	out := make([]Span, 0, len(src)+1)
@@ -370,6 +416,41 @@ func Shift(h Highlights, edit InputEdit) Highlights {
 		}
 	}
 	return &spanHighlights{length: newLen, spans: out}
+}
+
+func shiftCompact(ch *compactHighlights, edit InputEdit, newLen int) Highlights {
+	if len(ch.spans) == 0 {
+		return &compactHighlights{length: newLen}
+	}
+	eStart, eOldEnd, eNewEnd := uint32(edit.Start), uint32(edit.OldEnd), uint32(edit.NewEnd)
+	delta := uint32(edit.NewEnd - edit.OldEnd)
+	out := make([]compactSpan, 0, len(ch.spans)+1)
+	appendSpan := func(start, end uint32, tok Token) {
+		if start >= end || tok == TokenPlain {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].end == start && out[n-1].token == tok {
+			out[n-1].end = end
+		} else {
+			out = append(out, compactSpan{start: start, end: end, token: tok})
+		}
+	}
+	for _, s := range ch.spans {
+		switch {
+		case s.end <= eStart:
+			appendSpan(s.start, s.end, s.token)
+		case s.start >= eOldEnd:
+			appendSpan(s.start+delta, s.end+delta, s.token)
+		default:
+			if s.start < eStart {
+				appendSpan(s.start, eStart, s.token)
+			}
+			if s.end > eOldEnd {
+				appendSpan(eNewEnd, s.end+delta, s.token)
+			}
+		}
+	}
+	return &compactHighlights{length: newLen, spans: out}
 }
 
 // Session holds per-document parser state for a single Language.
