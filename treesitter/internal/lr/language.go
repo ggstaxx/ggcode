@@ -87,18 +87,6 @@ type table struct {
 	val   []uint16
 }
 
-func (t *table) at(state, sym uint16) uint16 {
-	if t.dense != nil {
-		col := sym - t.base
-		if col >= t.cols {
-			return 0
-		}
-		return t.dense[t.rowOff[state]+uint32(col)]
-	}
-	return t.atSparse(state, sym)
-}
-
-//go:noinline
 func (t *table) atSparse(state, sym uint16) uint16 {
 	w := t.words[int(t.row[state])*t.width+int(sym>>6)]
 	bit := uint64(1) << (sym & 63)
@@ -560,10 +548,13 @@ func (l *Language) class(c rune) uint16 {
 }
 
 func (l *Language) cell(state, sym uint16) cell {
-	if sym >= symErrorRepeat {
+	if int(sym) >= l.tokens {
 		return cell{}
 	}
-	return l.cells[l.onToken.at(state, sym)]
+	if d := l.onToken.dense; d != nil {
+		return l.cells[d[l.onToken.rowOff[state]+uint32(sym)]]
+	}
+	return l.cells[l.onToken.atSparse(state, sym)]
 }
 
 func (l *Language) chooseCell(state, lexState, sym uint16) (c cell, from uint16) {
@@ -623,7 +614,15 @@ func (l *Language) next(state, sym uint16) uint16 {
 		}
 		return 0
 	}
-	to := l.onRule.at(state, sym)
+	var to uint16
+	if d := l.onRule.dense; d != nil {
+		col := sym - l.onRule.base
+		if col < l.onRule.cols {
+			to = d[l.onRule.rowOff[state]+uint32(col)]
+		}
+	} else {
+		to = l.onRule.atSparse(state, sym)
+	}
 	if to == gotoSelf {
 		return state
 	}

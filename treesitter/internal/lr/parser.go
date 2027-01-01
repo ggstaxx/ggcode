@@ -147,6 +147,8 @@ func (p *Parser) tick(n int) bool {
 // advance runs version v until it shifts a token, ends or fails.
 func (p *Parser) advance(v int) {
 	l, s, f := p.lang, &p.stack, &p.forest
+	tokDense, tokRowOff, cells := l.onToken.dense, l.onToken.rowOff, l.cells
+	tokens := l.tokens
 	state := s.top(v).state
 	pos := s.top(v).pos.bytes
 	external := s.heads[v].external
@@ -187,8 +189,10 @@ func (p *Parser) advance(v int) {
 					state = s.top(v).state
 					if look == 0 {
 						needToken = true
+					} else if sym := f.nodes[look].leaf; tokDense != nil && int(sym) < tokens {
+						c = cells[tokDense[tokRowOff[state]+uint32(sym)]]
 					} else {
-						c = l.cell(state, f.nodes[look].leaf)
+						c = l.cell(state, sym)
 					}
 					continue
 				}
@@ -506,10 +510,25 @@ func (p *Parser) reduceOnly(a action, endOfExtra bool) bool {
 		}
 		f.kids = append(f.kids, t)
 	}
-	slices.Reverse(f.kids[first:])
+	if k := f.kids[first:]; len(k) == 2 {
+		k[0], k[1] = k[1], k[0]
+	} else if len(k) > 2 {
+		slices.Reverse(k)
+	}
 	state := s.nodes[at].state
 	parent := f.nodeAt(a.target, uint32(first), a.production)
-	next := p.lang.next(state, a.target)
+	var next uint16
+	if d := p.lang.onRule.dense; d != nil && int(a.target) >= p.lang.tokens {
+		col := a.target - p.lang.onRule.base
+		if col < p.lang.onRule.cols {
+			next = d[p.lang.onRule.rowOff[state]+uint32(col)]
+		}
+		if next == gotoSelf {
+			next = state
+		}
+	} else {
+		next = p.lang.next(state, a.target)
+	}
 	n := &f.nodes[parent]
 	if endOfExtra && next == state {
 		n.flags |= isExtra
@@ -522,7 +541,9 @@ func (p *Parser) reduceOnly(a action, endOfExtra bool) bool {
 			n.state = lexAs
 		}
 	}
-	slices.Reverse(p.extras)
+	if len(p.extras) > 1 {
+		slices.Reverse(p.extras)
+	}
 	p.settle(n, p.extras)
 	p.fork.reached(at)
 	h.node = at
