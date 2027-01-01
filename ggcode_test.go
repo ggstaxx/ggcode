@@ -483,3 +483,86 @@ func (s *barrierSess) Close() error {
 	s.l.closed.Add(1)
 	return nil
 }
+
+func highlightTestCode(tb testing.TB, langKey, code string) syntax.Highlights {
+	tb.Helper()
+	lang, ok := treesitter.Registry().Resolve(syntax.DocumentSpec{Language: langKey})
+	if !ok {
+		tb.Fatalf("unknown language %q", langKey)
+	}
+	sess := lang.Open()
+	defer sess.Close()
+	hl, err := sess.Update(context.Background(), syntax.String(code), nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return hl
+}
+
+func TestTextSpansRange(t *testing.T) {
+	t.Parallel()
+	code := "package main\nfunc add(a, b int) int { return a + b }\n"
+	hl := highlightTestCode(t, "go", code)
+	pal := ggcode.ThemePalette(*theme.Dark())
+
+	// Full range matches TextSpans identically.
+	full := ggcode.TextSpans(code, hl, pal)
+	byRange := ggcode.TextSpansRange(code, hl, pal, 0, len(code))
+	if len(full) != len(byRange) {
+		t.Fatalf("full len %d != range len %d", len(full), len(byRange))
+	}
+	var b1, b2 strings.Builder
+	for i := range full {
+		b1.WriteString(full[i].Text())
+		b2.WriteString(byRange[i].Text())
+	}
+	if b1.String() != code || b2.String() != code {
+		t.Fatalf("reconstructed text mismatch: %q vs %q", b1.String(), b2.String())
+	}
+
+	// Sub-range reconstructs the exact slice code[from:to].
+	from := strings.Index(code, "func")
+	to := strings.Index(code, "return") + len("return")
+	sub := ggcode.TextSpansRange(code, hl, pal, from, to)
+	if len(sub) == 0 {
+		t.Fatal("expected non-empty sub-range spans")
+	}
+	var subText strings.Builder
+	for _, sp := range sub {
+		subText.WriteString(sp.Text())
+	}
+	if subText.String() != code[from:to] {
+		t.Fatalf("sub-range text = %q, want %q", subText.String(), code[from:to])
+	}
+
+	// Empty/out-of-bounds ranges return nil.
+	if got := ggcode.TextSpansRange(code, hl, pal, 10, 10); got != nil {
+		t.Fatalf("empty range returned %v, want nil", got)
+	}
+	if got := ggcode.TextSpansRange(code, hl, pal, len(code), len(code)+10); got != nil {
+		t.Fatalf("past-end range returned %v, want nil", got)
+	}
+}
+
+func BenchmarkTextSpans(b *testing.B) {
+	sample := "package main\nfunc add(a, b int) int {\n\t// compute sum\n\treturn a + b\n}\n"
+	code := strings.Repeat(sample, 100_000/len(sample))
+	hl := highlightTestCode(b, "go", code)
+	pal := ggcode.ThemePalette(*theme.Dark())
+
+	b.Run("full_100KB", func(b *testing.B) {
+		b.SetBytes(int64(len(code)))
+		b.ReportAllocs()
+		for range b.N {
+			_ = ggcode.TextSpans(code, hl, pal)
+		}
+	})
+	b.Run("viewport_4KB", func(b *testing.B) {
+		mid := len(code) / 2
+		b.SetBytes(4096)
+		b.ReportAllocs()
+		for range b.N {
+			_ = ggcode.TextSpansRange(code, hl, pal, mid, mid+4096)
+		}
+	})
+}

@@ -2,6 +2,7 @@ package ggcode
 
 import (
 	"image/color"
+	"sync"
 
 	"github.com/ggstaxx/ggcode/syntax"
 	"github.com/ironpark/ggui"
@@ -107,6 +108,44 @@ func isDarkColor(c color.Color) bool {
 	return lum < 32768
 }
 
+const maxPooledSpans = 64 * 1024
+
+var spanBufPool = sync.Pool{
+	New: func() any {
+		s := make([]syntax.Span, 0, 256)
+		return &s
+	},
+}
+
+type cachedSpanStyle struct {
+	ready     bool
+	hasStyle  bool
+	ts        ggui.TextStyle
+	underline bool
+	strike    bool
+}
+
+func makeCachedSpanStyle(st syntax.Style) cachedSpanStyle {
+	cs := cachedSpanStyle{
+		ready:     true,
+		underline: st.Underline,
+		strike:    st.Strike,
+	}
+	if st.Color != nil {
+		cs.ts.Color = st.Color
+		cs.hasStyle = true
+	}
+	if st.Bold {
+		cs.ts.Weight = ggui.WeightBold
+		cs.hasStyle = true
+	}
+	if st.Italic {
+		cs.ts.Italic = ggui.ItalicOn
+		cs.hasStyle = true
+	}
+	return cs
+}
+
 // TextSpans projects hl onto code using pal, returning styled widget.TextSpans
 // suitable for ui.CodeBlockWidget.BindSpans or widget.RichText.
 //
@@ -114,47 +153,92 @@ func isDarkColor(c color.Color) bool {
 // spans overlap code, allowing callers such as ui.CodeBlock to fall back to
 // plain code rendering cleanly.
 func TextSpans(code string, hl syntax.Highlights, pal syntax.Palette) []widget.TextSpan {
+	return TextSpansRange(code, hl, pal, 0, len(code))
+}
+
+// TextSpansRange projects the portion of hl overlapping byte range [from, to)
+// onto code[from:to] using pal. Useful for viewport-scoped rendering of large
+// code blocks or editors without materializing spans for off-screen lines.
+//
+// Returns nil when code is empty, hl is nil, hl.Len() != len(code), [from, to)
+// is empty after clamping, or no highlight spans overlap [from, to).
+func TextSpansRange(code string, hl syntax.Highlights, pal syntax.Palette, from, to int) []widget.TextSpan {
 	if code == "" || hl == nil || hl.Len() != len(code) {
 		return nil
 	}
-	spans := hl.Spans(nil, 0, len(code))
+	from = max(0, min(from, len(code)))
+	to = max(from, min(to, len(code)))
+	if from >= to {
+		return nil
+	}
+
+	bp := spanBufPool.Get().(*[]syntax.Span)
+	spans := hl.Spans((*bp)[:0], from, to)
+	defer func() {
+		if cap(spans) <= maxPooledSpans {
+			*bp = spans[:0]
+			spanBufPool.Put(bp)
+		}
+	}()
 	if len(spans) == 0 {
 		return nil
 	}
-	out := make([]widget.TextSpan, 0, len(spans)*2+1)
-	pos := 0
+
+	// Count exact output span capacity in one linear pass to avoid 2x over-allocation.
+	outCap := 0
+	pos := from
 	for _, s := range spans {
-		if s.Start < pos || s.Start >= s.End || s.End > len(code) {
+		if s.Start < pos || s.Start >= s.End || s.End > to {
+			continue
+		}
+		if s.Start > pos {
+			outCap++
+		}
+		outCap++
+		pos = s.End
+	}
+	if outCap == 0 {
+		return nil
+	}
+	if pos < to {
+		outCap++
+	}
+
+	var styleCache [syntax.TokenCode + 1]cachedSpanStyle
+	out := make([]widget.TextSpan, 0, outCap)
+	pos = from
+	for _, s := range spans {
+		if s.Start < pos || s.Start >= s.End || s.End > to {
 			continue
 		}
 		if s.Start > pos {
 			out = append(out, widget.Span(code[pos:s.Start]))
 		}
+		var cs cachedSpanStyle
+		if int(s.Token) < len(styleCache) {
+			p := &styleCache[s.Token]
+			if !p.ready {
+				*p = makeCachedSpanStyle(syntax.StyleOf(pal, s.Token))
+			}
+			cs = *p
+		} else {
+			cs = makeCachedSpanStyle(syntax.StyleOf(pal, s.Token))
+		}
 		sp := widget.Span(code[s.Start:s.End])
-		st := syntax.StyleOf(pal, s.Token)
-		if st.Color != nil {
-			sp = sp.Color(st.Color)
+		if cs.hasStyle {
+			sp = sp.Style(cs.ts)
 		}
-		if st.Bold {
-			sp = sp.Weight(ggui.WeightBold)
-		}
-		if st.Italic {
-			sp = sp.Italic()
-		}
-		if st.Underline {
+		if cs.underline {
 			sp = sp.Underline()
 		}
-		if st.Strike {
+		if cs.strike {
 			sp = sp.Strike()
 		}
 		out = append(out, sp)
 		pos = s.End
 	}
-	if pos == 0 {
-		return nil
-	}
-	if pos < len(code) {
-		out = append(out, widget.Span(code[pos:]))
+	if pos < to {
+		out = append(out, widget.Span(code[pos:to]))
 	}
 	return out
 }
