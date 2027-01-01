@@ -343,7 +343,9 @@ func (w *worker) highlightAgain(set *langSet, b *budget, d *document, src string
 		}
 		for ; k < len(p.captures) && p.captures[k].root < s.Old+s.To-s.From; k++ {
 			c := p.captures[k]
-			c.start, c.end, c.root = c.start+s.Offset, c.end+s.Offset, c.root-s.Old+s.From
+			c.start += uint32(s.Offset)
+			c.end += uint32(s.Offset)
+			c.root += s.From - s.Old
 			captures = append(captures, c)
 		}
 	}, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {

@@ -49,11 +49,11 @@ type predArg struct {
 	str     string
 }
 
+// rawCapture is 16 bytes so {start, end, root, index|pattern} fits in one
+// 128-bit SIMD register for bulk relocation during incremental highlighting.
 type rawCapture struct {
-	start, end int
-	index      int32
-	pattern    int32
-	root       uint32 // node of the tree where the match starts
+	start, end, root uint32
+	index, pattern   uint16
 }
 
 // injectionRange is a node whose text is in another language.
@@ -154,11 +154,12 @@ func (q *compiledQuery) addPredicate(pattern int, args []predArg) {
 // appendCaptures appends the captures of a match that highlight something in
 // [start, end).
 func (q *compiledQuery) appendCaptures(out, caps []rawCapture, start, end int) []rawCapture {
+	ustart, uend := uint32(start), uint32(end)
 	for _, c := range caps {
-		if c.index < 0 || int(c.index) >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
+		if int(c.index) >= len(q.names) || strings.HasPrefix(q.names[c.index], "_") {
 			continue
 		}
-		if c.end <= start || c.start >= end || c.end <= c.start {
+		if c.end <= ustart || c.start >= uend || c.end <= c.start {
 			continue
 		}
 		out = append(out, c)
@@ -190,10 +191,10 @@ func (q *compiledQuery) appendInjections(set *langSet, out []injectionRange, pat
 	_, all := props["injection.include-children"]
 	_, unnamed := props["injection.include-unnamed-children"]
 	for i, c := range caps {
-		if q.names[c.index] != "injection.content" || c.end <= c.start || c.end > len(src) {
+		if q.names[c.index] != "injection.content" || c.end <= c.start || int(c.end) > len(src) {
 			continue
 		}
-		r := injectionRange{language: spec.Language, lang: cfg.ID, known: known, combined: combined, pattern: int32(pattern), start: c.start, end: c.end, root: root}
+		r := injectionRange{language: spec.Language, lang: cfg.ID, known: known, combined: combined, pattern: int32(pattern), start: int(c.start), end: int(c.end), root: root}
 		if !all {
 			n := nodes[i].Node
 			for k := n + 1; k < tree.Nodes[n].Next; k = tree.Nodes[k].Next {
@@ -207,14 +208,94 @@ func (q *compiledQuery) appendInjections(set *langSet, out []injectionRange, pat
 	return out
 }
 
-func byPosition(a, b rawCapture) int {
-	if a.start != b.start {
-		return a.start - b.start
+func captureLess(a, b rawCapture) bool {
+	ka := uint64(a.start)<<32 | uint64(^a.end)
+	kb := uint64(b.start)<<32 | uint64(^b.end)
+	if ka != kb {
+		return ka < kb
 	}
-	if a.end != b.end {
-		return b.end - a.end
+	return a.pattern < b.pattern
+}
+
+// sortCaptures stably sorts caps by (start asc, end desc, pattern asc).
+// Captures from pre-order tree traversal are almost sorted, so a fast bounded
+// insertion pass handles the common case in O(N) before falling back to a
+// scratch-backed stable merge sort for long-distance inversions.
+func sortCaptures(caps, scratch []rawCapture) []rawCapture {
+	n := len(caps)
+	if n < 2 {
+		return scratch
 	}
-	return int(a.pattern) - int(b.pattern)
+	const maxShift = 32
+	for i := 1; i < n; i++ {
+		v := caps[i]
+		if !captureLess(v, caps[i-1]) {
+			continue
+		}
+		limit := max(0, i-maxShift)
+		j := i - 1
+		for j > limit && captureLess(v, caps[j-1]) {
+			j--
+		}
+		if j == limit && limit > 0 && captureLess(v, caps[j-1]) {
+			// Long-distance inversion: finish with stable bottom-up merge sort.
+			return mergeSortCaptures(caps, scratch)
+		}
+		copy(caps[j+1:i+1], caps[j:i])
+		caps[j] = v
+	}
+	return scratch
+}
+
+func mergeSortCaptures(caps, scratch []rawCapture) []rawCapture {
+	n := len(caps)
+	const run = 32
+	for lo := 0; lo < n; lo += run {
+		hi := min(lo+run, n)
+		for i := lo + 1; i < hi; i++ {
+			v := caps[i]
+			j := i
+			for j > lo && captureLess(v, caps[j-1]) {
+				caps[j] = caps[j-1]
+				j--
+			}
+			caps[j] = v
+		}
+	}
+	if cap(scratch) < n {
+		scratch = make([]rawCapture, n)
+	} else {
+		scratch = scratch[:n]
+	}
+	src, dst := caps, scratch
+	for width := run; width < n; width <<= 1 {
+		for lo := 0; lo < n; lo += width << 1 {
+			mid := min(lo+width, n)
+			hi := min(lo+(width<<1), n)
+			if mid >= hi || !captureLess(src[mid], src[mid-1]) {
+				copy(dst[lo:hi], src[lo:hi])
+				continue
+			}
+			i, j, k := lo, mid, lo
+			for i < mid && j < hi {
+				if captureLess(src[j], src[i]) {
+					dst[k] = src[j]
+					j++
+				} else {
+					dst[k] = src[i]
+					i++
+				}
+				k++
+			}
+			k += copy(dst[k:hi], src[i:mid])
+			copy(dst[k:hi], src[j:hi])
+		}
+		src, dst = dst, src
+	}
+	if &src[0] != &caps[0] {
+		copy(caps, src)
+	}
+	return scratch
 }
 
 func (p *patternInfo) holds(caps []rawCapture, src string) bool {
@@ -227,7 +308,7 @@ func (p *patternInfo) holds(caps []rawCapture, src string) bool {
 }
 
 func captureText(src string, c rawCapture) string {
-	if c.start < 0 || c.end > len(src) || c.start > c.end {
+	if int(c.end) > len(src) || c.start > c.end {
 		return ""
 	}
 	return src[c.start:c.end]
@@ -237,7 +318,7 @@ func (p *predicate) holds(caps []rawCapture, src string) bool {
 	if p.other >= 0 {
 		return p.holdsEqCapture(caps, src)
 	}
-	capID := int32(p.capture)
+	capID := uint16(p.capture)
 	found := false
 	for _, c := range caps {
 		if c.index != capID {
@@ -266,7 +347,7 @@ func (p *predicate) holds(caps []rawCapture, src string) bool {
 }
 
 func (p *predicate) holdsEqCapture(caps []rawCapture, src string) bool {
-	capID, otherID := int32(p.capture), int32(p.other)
+	capID, otherID := uint16(p.capture), uint16(p.other)
 	found := false
 	j := 0
 	for _, c := range caps {
@@ -312,8 +393,8 @@ func resolveSpans(caps []rawCapture, tokens []syntax.Token, dst []syntax.Span, o
 	}
 	// The captures that have started, the latest last. Those that have ended
 	// are removed when they come to the top.
-	at := 0
-	advance := func(to int) {
+	at := uint32(0)
+	advance := func(to uint32) {
 		for at < to {
 			if len(open) == 0 {
 				at = to
@@ -326,20 +407,20 @@ func resolveSpans(caps []rawCapture, tokens []syntax.Token, dst []syntax.Span, o
 			}
 			end := min(c.end, to)
 			tok := syntax.TokenPlain
-			if c.index >= 0 && int(c.index) < len(tokens) {
+			if int(c.index) < len(tokens) {
 				tok = tokens[c.index]
 			}
 			if n := len(out); tok == syntax.TokenPlain {
 				// no span
-			} else if n > 0 && out[n-1].End == at && out[n-1].Token == tok {
-				out[n-1].End = end
+			} else if n > 0 && out[n-1].End == int(at) && out[n-1].Token == tok {
+				out[n-1].End = int(end)
 			} else {
-				out = append(out, syntax.Span{Start: at, End: end, Token: tok})
+				out = append(out, syntax.Span{Start: int(at), End: int(end), Token: tok})
 			}
 			at = end
 		}
 	}
-	last := 0
+	last := uint32(0)
 	for i := range caps {
 		if c := &caps[i]; c.end > c.start {
 			advance(c.start)

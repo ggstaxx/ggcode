@@ -189,6 +189,56 @@ func TestPredicateAnyOfAndEqCapture(t *testing.T) {
 	}
 }
 
+func TestSortCapturesMatchesStableReference(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(42, 99))
+	// Test both nearly-sorted (fast path) and random reversed (merge sort fallback).
+	for _, random := range []bool{false, true} {
+		caps := make([]rawCapture, 200)
+		for i := range caps {
+			start := uint32(i * 2)
+			if random {
+				start = uint32(r.IntN(40))
+			} else if i%7 == 0 && i > 0 {
+				start -= 4
+			}
+			caps[i] = rawCapture{
+				start:   start,
+				end:     start + uint32(1+r.IntN(10)),
+				root:    uint32(i), // unique tiebreaker to verify stability
+				index:   uint16(r.IntN(8)),
+				pattern: uint16(r.IntN(4)),
+			}
+		}
+		want := slices.Clone(caps)
+		slices.SortStableFunc(want, func(a, b rawCapture) int {
+			if a.start != b.start {
+				if a.start < b.start {
+					return -1
+				}
+				return 1
+			}
+			if a.end != b.end {
+				if a.end > b.end {
+					return -1
+				}
+				return 1
+			}
+			if a.pattern != b.pattern {
+				if a.pattern < b.pattern {
+					return -1
+				}
+				return 1
+			}
+			return 0
+		})
+		sortCaptures(caps, nil)
+		if !slices.Equal(caps, want) {
+			t.Fatalf("random=%v: sortCaptures mismatch", random)
+		}
+	}
+}
+
 func BenchmarkSession(b *testing.B) {
 	for _, key := range []string{"go", "rust", "typescript", "json", "markdown"} {
 		id := slices.IndexFunc(catalog[:], func(c LanguageConfig) bool { return c.Key == key })

@@ -133,6 +133,7 @@ type worker struct {
 	tree    lr.Tree
 	caps    []rawCapture
 	out     []rawCapture
+	sortBuf []rawCapture
 	open    []int32
 	spans   []syntax.Span
 }
@@ -184,7 +185,7 @@ func trapError(set *langSet, id LanguageID, r any) error {
 }
 
 func (w *worker) resolve(caps []rawCapture, tokens []syntax.Token) []syntax.Span {
-	slices.SortStableFunc(caps, byPosition)
+	w.sortBuf = sortCaptures(caps, w.sortBuf)
 	w.spans, w.open = resolveSpans(caps, tokens, w.spans, w.open)
 	return w.spans
 }
@@ -249,7 +250,7 @@ func (w *worker) run(q *grammarQuery, tree *lr.Tree, src string, from, to int, s
 		w.caps = w.caps[:0]
 		for _, c := range captures {
 			n := &tree.Nodes[c.Node]
-			w.caps = append(w.caps, rawCapture{start: int(n.Start), end: int(n.End), index: int32(c.ID), pattern: int32(pattern), root: root})
+			w.caps = append(w.caps, rawCapture{start: n.Start, end: n.End, root: root, index: c.ID, pattern: uint16(pattern)})
 		}
 		if q.compiledQuery.patterns[pattern].holds(w.caps, src) {
 			f(pattern, root, w.caps, captures)
