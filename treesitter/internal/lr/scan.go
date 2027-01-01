@@ -351,3 +351,81 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 	l.touch(posBytes)
 	return sym, ok
 }
+
+// matchWord runs the keywords lexer from l.start without mutating Lexer's
+// position fields or scanning rows, rejecting non-keyword identifiers in a
+// couple of instructions on the first byte.
+func (x *lexer) matchWord(lang *Language, l *Lexer, end uint32) (sym uint16, matchEnd uint32, ok bool) {
+	if len(x.accept) == 0 {
+		return 0, 0, false
+	}
+	if x.asciiNext == nil {
+		l.pos = l.start
+		sym, ok = x.match(lang, l, 0)
+		return sym, l.end.bytes, ok
+	}
+	text := l.text
+	pos := l.start.bytes
+	n := uint32(len(text))
+	accept := x.accept
+	asciiNext := x.asciiNext
+	state := uint16(0)
+
+	if pos < n {
+		if c := text[pos]; c < utf8.RuneSelf {
+			to := asciiNext[c]
+			if to == 0 {
+				if a := accept[0]; a != noToken {
+					return a, pos, true
+				}
+				return 0, 0, false
+			}
+			if a := accept[0]; a != noToken {
+				sym, matchEnd, ok = a, pos, true
+			}
+			pos++
+			state = (to &^ nextSkip) - 1
+		}
+	}
+
+	for {
+		if a := accept[state]; a != noToken {
+			sym, matchEnd, ok = a, pos, true
+		}
+		if pos >= n {
+			to := x.eof[state]
+			if to == 0 {
+				break
+			}
+			state = to - 1
+			continue
+		}
+		c := text[pos]
+		if c < utf8.RuneSelf {
+			to := asciiNext[uint32(state)<<7|uint32(c)]
+			if to == 0 {
+				break
+			}
+			pos++
+			state = (to &^ nextSkip) - 1
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(text[pos:])
+		var class uint16
+		if r == utf8.RuneError && w == 1 {
+			class = lang.badClass
+		} else {
+			class = lang.class(r)
+		}
+		to := x.next[uint32(state)*uint32(lang.classes)+uint32(class)]
+		if to == 0 {
+			break
+		}
+		pos += uint32(w)
+		state = (to &^ nextSkip) - 1
+	}
+	if pos >= end {
+		l.touch(pos)
+	}
+	return sym, matchEnd, ok
+}

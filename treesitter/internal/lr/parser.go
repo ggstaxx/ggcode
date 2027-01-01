@@ -458,10 +458,9 @@ func (p *Parser) lex(v int, state uint16) uint32 {
 	end := l.end.bytes
 	pad, size := l.start.sub(start), l.end.sub(l.start)
 	if flags&fromScanner == 0 && sym == lang.word && sym != 0 {
-		l.pos = l.start
-		if kw, ok := lang.keywords.match(lang, l, 0); ok {
+		if kw, kwEnd, ok := lang.keywords.matchWord(lang, l, end); ok {
 			flags |= isKeyword
-			if l.end.bytes == end && (lang.cell(state, kw).count > 0 || lang.isReserved(state, kw)) {
+			if kwEnd == end && (lang.cell(state, kw).count > 0 || lang.isReserved(state, kw)) {
 				sym = kw
 			}
 		}
