@@ -203,15 +203,27 @@ func (l *Lexer) finish() {
 
 // match runs a generated lexer from l.pos and returns the longest token.
 func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bool) {
-	l.begin()
-	text, pos := l.text, l.pos
-	classes := lang.classes
+	text := l.text
+	posBytes, posRows := l.pos.bytes, l.pos.rows
+	if posBytes == 0 && len(text) >= 3 && text[:3] == "\ufeff" {
+		posBytes = 3
+	}
+	startBytes, startRows := posBytes, posRows
+	var endBytes, endRows uint32
+	marked := false
+
+	accept := x.accept
+	next := x.next
+	ascii := &lang.ascii
+	classes := uint32(lang.classes)
+	n := uint32(len(text))
+
 	for {
-		if a := x.accept[state]; a != noToken {
+		if a := accept[state]; a != noToken {
 			sym, ok = a, true
-			l.end, l.marked = pos, true
+			endBytes, endRows, marked = posBytes, posRows, true
 		}
-		if int(pos.bytes) >= len(text) {
+		if posBytes >= n {
 			to := x.eof[state]
 			if to == 0 {
 				break
@@ -219,36 +231,54 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 			state = to - 1
 			continue
 		}
-		c := text[pos.bytes]
-		var class uint16
-		width := uint32(1)
+		c := text[posBytes]
 		if c < utf8.RuneSelf {
-			class = lang.ascii[c]
-		} else {
-			r, n := utf8.DecodeRuneInString(text[pos.bytes:])
-			if r == utf8.RuneError && n == 1 {
-				class = lang.badClass
-			} else {
-				class = lang.class(r)
-				width = uint32(n)
+			to := next[uint32(state)*classes+uint32(ascii[c])]
+			if to == 0 {
+				break
 			}
+			if c == '\n' {
+				posRows++
+			}
+			posBytes++
+			if to&nextSkip != 0 {
+				startBytes, startRows = posBytes, posRows
+				to &^= nextSkip
+			}
+			state = to - 1
+			continue
 		}
-		to := x.next[int(state)*classes+int(class)]
+		r, w := utf8.DecodeRuneInString(text[posBytes:])
+		var class uint16
+		if r == utf8.RuneError && w == 1 {
+			class = lang.badClass
+		} else {
+			class = lang.class(r)
+		}
+		to := next[uint32(state)*classes+uint32(class)]
 		if to == 0 {
 			break
 		}
-		if c == '\n' {
-			pos.rows++
-		}
-		pos.bytes += width
+		posBytes += uint32(w)
 		if to&nextSkip != 0 {
-			l.start = pos
+			startBytes, startRows = posBytes, posRows
 			to &^= nextSkip
 		}
 		state = to - 1
 	}
-	l.pos = pos
-	l.touch(pos.bytes)
-	l.finish()
+
+	l.Token, l.stuck = 0, 0
+	l.pos = span{posBytes, posRows}
+	if marked {
+		l.end, l.marked = span{endBytes, endRows}, true
+	} else {
+		l.end, l.marked = l.pos, false
+	}
+	if l.end.bytes < startBytes {
+		l.start = l.end
+	} else {
+		l.start = span{startBytes, startRows}
+	}
+	l.touch(posBytes)
 	return sym, ok
 }
