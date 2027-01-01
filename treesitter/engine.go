@@ -332,33 +332,59 @@ func (e *Engine) highlightWithBudget(ctx context.Context, b *budget, langID Lang
 	return syntax.NormalizeSpans(inner.flush(spans), len(src)), nil
 }
 
-// overlaySpans replaces any outer span bytes covered by inner spans with the
-// inner spans (preserving outer spans outside inner ranges).
-func overlaySpans(outer, inner []syntax.Span) []syntax.Span {
+// overlaySpansInto replaces any outer span bytes covered by inner spans with
+// the inner spans (preserving outer spans outside inner ranges), writing the
+// sorted, non-overlapping, adjacent-merged result into dst.
+// Both outer and inner must be sorted and non-overlapping.
+func overlaySpansInto(dst, outer, inner []syntax.Span) []syntax.Span {
 	if len(inner) == 0 {
-		return outer
+		return append(dst[:0], outer...)
 	}
 	if len(outer) == 0 {
-		return inner
+		return append(dst[:0], inner...)
 	}
-	out := make([]syntax.Span, 0, len(outer)+len(inner))
+	out := dst[:0]
+	if need := len(outer) + len(inner); cap(out) < need {
+		out = make([]syntax.Span, 0, need)
+	}
+	emit := func(start, end int, tok syntax.Token) {
+		if start >= end || tok == syntax.TokenPlain {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].End == start && out[n-1].Token == tok {
+			out[n-1].End = end
+			return
+		}
+		out = append(out, syntax.Span{Start: start, End: end, Token: tok})
+	}
 	j := 0
 	for _, o := range outer {
-		cur := o.Start
 		for j < len(inner) && inner[j].End <= o.Start {
+			in := inner[j]
+			emit(in.Start, in.End, in.Token)
 			j++
 		}
-		for k := j; k < len(inner) && inner[k].Start < o.End; k++ {
-			in := inner[k]
+		cur := o.Start
+		for j < len(inner) && inner[j].Start < o.End {
+			in := inner[j]
 			if in.Start > cur {
-				out = append(out, syntax.Span{Start: cur, End: in.Start, Token: o.Token})
+				emit(cur, in.Start, o.Token)
 			}
 			cur = max(cur, in.End)
+			if in.End <= o.End {
+				emit(in.Start, in.End, in.Token)
+				j++
+			} else {
+				break
+			}
 		}
 		if cur < o.End {
-			out = append(out, syntax.Span{Start: cur, End: o.End, Token: o.Token})
+			emit(cur, o.End, o.Token)
 		}
 	}
-	out = append(out, inner...)
+	for ; j < len(inner); j++ {
+		in := inner[j]
+		emit(in.Start, in.End, in.Token)
+	}
 	return out
 }

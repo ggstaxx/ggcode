@@ -239,6 +239,80 @@ func TestSortCapturesMatchesStableReference(t *testing.T) {
 	}
 }
 
+func TestOverlaySpansIntoMatchesReference(t *testing.T) {
+	t.Parallel()
+	const limit = 40
+	cases := []struct {
+		name  string
+		outer []syntax.Span
+		inner []syntax.Span
+	}{
+		{
+			name:  "inner_before_inside_spanning_after",
+			outer: []syntax.Span{{Start: 5, End: 10, Token: syntax.TokenString}, {Start: 12, End: 20, Token: syntax.TokenString}, {Start: 25, End: 35, Token: syntax.TokenComment}},
+			inner: []syntax.Span{{Start: 0, End: 3, Token: syntax.TokenKeyword}, {Start: 6, End: 8, Token: syntax.TokenNumber}, {Start: 9, End: 15, Token: syntax.TokenType}, {Start: 18, End: 28, Token: syntax.TokenFunction}, {Start: 36, End: 39, Token: syntax.TokenOperator}},
+		},
+		{
+			name:  "inner_swallows_multiple_outer",
+			outer: []syntax.Span{{Start: 2, End: 5, Token: syntax.TokenString}, {Start: 6, End: 9, Token: syntax.TokenString}, {Start: 10, End: 15, Token: syntax.TokenString}},
+			inner: []syntax.Span{{Start: 1, End: 12, Token: syntax.TokenKeyword}},
+		},
+		{
+			name:  "adjacent_same_token_merges",
+			outer: []syntax.Span{{Start: 0, End: 10, Token: syntax.TokenKeyword}},
+			inner: []syntax.Span{{Start: 3, End: 6, Token: syntax.TokenKeyword}},
+		},
+		{
+			name:  "empty_inner",
+			outer: []syntax.Span{{Start: 1, End: 4, Token: syntax.TokenNumber}},
+			inner: nil,
+		},
+		{
+			name:  "empty_outer",
+			outer: nil,
+			inner: []syntax.Span{{Start: 1, End: 4, Token: syntax.TokenNumber}},
+		},
+	}
+
+	for _, tc := range cases {
+		// Byte-by-byte ground truth.
+		var cells [limit]syntax.Token
+		for _, s := range tc.outer {
+			for i := s.Start; i < s.End; i++ {
+				cells[i] = s.Token
+			}
+		}
+		for _, s := range tc.inner {
+			for i := s.Start; i < s.End; i++ {
+				cells[i] = s.Token
+			}
+		}
+		var want []syntax.Span
+		for i := 0; i < limit; {
+			if cells[i] == syntax.TokenPlain {
+				i++
+				continue
+			}
+			j := i + 1
+			for j < limit && cells[j] == cells[i] {
+				j++
+			}
+			want = append(want, syntax.Span{Start: i, End: j, Token: cells[i]})
+			i = j
+		}
+
+		got := overlaySpansInto(nil, tc.outer, tc.inner)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s:\ngot  %v\nwant %v", tc.name, got, want)
+		}
+		// Must already be normalized (zero-alloc fast path in NormalizeSpans).
+		norm := syntax.NormalizeSpans(got, limit)
+		if len(got) > 0 && &norm[0] != &got[0] {
+			t.Fatalf("%s: output was not already normalized", tc.name)
+		}
+	}
+}
+
 func BenchmarkSession(b *testing.B) {
 	for _, key := range []string{"go", "rust", "typescript", "json", "markdown"} {
 		id := slices.IndexFunc(catalog[:], func(c LanguageConfig) bool { return c.Key == key })

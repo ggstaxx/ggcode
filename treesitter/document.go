@@ -24,7 +24,20 @@ type document struct {
 	parsed *parsed
 
 	// The parts in other languages, in order.
-	inner []*document
+	inner   []*document
+	scratch *docScratch // lazily allocated for documents with injections
+}
+
+// docScratch holds reusable staging buffers for documents with language
+// injections so repeated incremental updates avoid re-allocating overlay and
+// injection slices.
+type docScratch struct {
+	outer  []syntax.Span
+	inner  []syntax.Span
+	merged []syntax.Span
+	parts  []part
+	pieces []textRange
+	docs   []*document
 }
 
 // parsed is the syntax tree of a document and the matches in it.
@@ -73,20 +86,28 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 			d.hl = syntax.SpansOf(len(src), spans)
 			d.spans = nil
 		} else {
-			d.spans = slices.Clone(syntax.NormalizeSpans(spans, len(src)))
+			d.spans = append(d.spans[:0], syntax.NormalizeSpans(spans, len(src))...)
 			d.hl = nil
 		}
 		e.releaseWorker(w)
 		d.src, d.inner, d.valid = src, nil, true
 		return nil
 	}
-	spans = slices.Clone(spans)
+	sc := d.scratch
+	if sc == nil {
+		sc = new(docScratch)
+		d.scratch = sc
+	}
+	outer := append(sc.outer[:0], spans...)
 	e.releaseWorker(w)
 
-	parts := injectedParts(d.lang, injs, src, 0, len(src))
+	parts, pieces := injectedPartsInto(sc.parts[:0], sc.pieces[:0], d.lang, injs, src, 0, len(src))
 	old := d.inner
-	d.inner = matchParts(old, parts)
-	var inner overlay
+	d.inner = matchParts(old, parts, sc.docs[:0])
+	clear(old)
+	sc.docs = old[:0]
+
+	inner := overlay{spans: sc.inner[:0], out: sc.merged[:0]}
 	complete := true
 	for i, p := range parts {
 		sub := d.inner[i]
@@ -97,6 +118,9 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 			}
 			if err := sub.update(ctx, e, b, text, depth+1); err != nil {
 				if isAbortError(err) {
+					clear(parts)
+					sc.parts, sc.pieces = parts[:0], pieces[:0]
+					sc.outer, sc.inner, sc.merged = outer[:0], inner.spans[:0], inner.out[:0]
 					return err
 				}
 				complete = false // leave it out, but try again next time
@@ -104,16 +128,20 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 			}
 			complete = complete && sub.valid
 		}
-		spans = inner.add(spans, sub.spans, p.pieces)
+		outer = inner.add(outer, sub.spans, p.pieces)
 	}
-	norm := syntax.NormalizeSpans(inner.flush(spans), len(src))
+	merged := inner.flush(outer)
+	norm := syntax.NormalizeSpans(merged, len(src))
 	if depth == 0 {
 		d.hl = syntax.SpansOf(len(src), norm)
 		d.spans = nil
 	} else {
-		d.spans = norm
+		d.spans = append(d.spans[:0], norm...)
 		d.hl = nil
 	}
+	clear(parts)
+	sc.parts, sc.pieces = parts[:0], pieces[:0]
+	sc.outer, sc.inner, sc.merged = merged[:0], inner.spans[:0], inner.out[:0]
 	d.src, d.valid = src, complete
 	return nil
 }
@@ -139,8 +167,12 @@ func (p *part) offset(at int) int {
 
 // injectedParts returns the injections in src that overlap [from, to).
 func injectedParts(outer LanguageID, injs []injectionRange, src string, from, to int) []part {
-	var parts []part
-	var pieces []textRange // of all parts that are not combined
+	parts, _ := injectedPartsInto(nil, nil, outer, injs, src, from, to)
+	return parts
+}
+
+func injectedPartsInto(parts []part, pieces []textRange, outer LanguageID, injs []injectionRange, src string, from, to int) ([]part, []textRange) {
+	parts, pieces = parts[:0], pieces[:0]
 	type key struct {
 		pattern int32
 		lang    LanguageID
@@ -189,7 +221,7 @@ func injectedParts(outer LanguageID, injs []injectionRange, src string, from, to
 			return p.text == "" || !slices.ContainsFunc(p.pieces, func(r textRange) bool { return r.start < to && r.end > from })
 		})
 	}
-	return parts
+	return parts, pieces
 }
 
 // appendPieces appends the range without its holes to pieces. Those from first
@@ -219,8 +251,13 @@ func (r *injectionRange) appendPieces(pieces []textRange, first int) []textRange
 // matchParts returns a document for each part: an old one with the same text
 // if possible, else one with a similar text, else a new one. All but the first
 // kind are invalid.
-func matchParts(old []*document, parts []part) []*document {
-	out := make([]*document, len(parts))
+func matchParts(old []*document, parts []part, dst []*document) []*document {
+	out := dst[:0]
+	if cap(out) < len(parts) {
+		out = make([]*document, len(parts))
+	} else {
+		out = out[:len(parts)]
+	}
 	same := func(d *document, p part) bool { return d.valid && d.lang == p.lang && d.src == p.text }
 	from := 0
 	for from < min(len(old), len(parts)) && same(old[from], parts[from]) {
@@ -260,6 +297,7 @@ func (d *document) stale() {
 // the outer one at once.
 type overlay struct {
 	spans []syntax.Span
+	out   []syntax.Span
 	end   int
 }
 
@@ -271,7 +309,6 @@ func (o *overlay) add(outer, inner []syntax.Span, pieces []textRange) []syntax.S
 	if pieces[0].start < o.end {
 		// It overlaps an earlier one.
 		outer = o.flush(outer)
-		slices.SortFunc(outer, func(a, b syntax.Span) int { return a.Start - b.Start })
 	}
 	begin := 0 // of the piece, in the part
 	for _, s := range inner {
@@ -292,14 +329,17 @@ func (o *overlay) add(outer, inner []syntax.Span, pieces []textRange) []syntax.S
 	return outer
 }
 
-// flush returns the spans in no particular order.
+// flush merges buffered inner spans over outer in sorted, non-overlapping
+// order and swaps the output buffer so repeated flushes reuse both slices.
 func (o *overlay) flush(outer []syntax.Span) []syntax.Span {
 	if len(o.spans) == 0 {
 		return outer
 	}
-	outer = overlaySpans(outer, o.spans)
-	*o = overlay{}
-	return outer
+	merged := overlaySpansInto(o.out[:0], outer, o.spans)
+	o.out = outer[:0]
+	o.spans = o.spans[:0]
+	o.end = 0
+	return merged
 }
 
 // highlightAgain is highlight for a document that has been parsed before.
