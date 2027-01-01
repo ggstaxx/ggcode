@@ -65,9 +65,22 @@ type tableWord struct {
 	first uint32 // index into val of the first entry of this word
 }
 
-// table is a sparse table by state and symbol. A bitmap for each row tells
-// which entries exist; their values are stored without gaps.
+// maxDenseEntries caps the memory of a dense row-deduplicated parse table
+// (~2 MiB of uint16s). Grammars within this budget get branchless O(1) lookup;
+// giant grammars (e.g. SQL, C++) stay on the compact sparse bitmap table.
+const maxDenseEntries = 1 << 20
+
+// table maps (state, sym) -> uint16. Smaller tables use a dense
+// row-deduplicated slice with pre-multiplied row offsets for O(1) branchless
+// lookup; larger tables fall back to a sparse bitmap per row.
 type table struct {
+	// Dense representation (nil when using sparse fallback).
+	dense  []uint16
+	rowOff []uint32 // row index * cols, by state
+	base   uint16   // first symbol column in dense
+	cols   uint16   // number of columns in dense
+
+	// Sparse representation (nil when dense != nil).
 	row   []uint16 // by state; states with equal rows share one
 	width int      // bitmap words per row
 	words []tableWord
@@ -75,6 +88,17 @@ type table struct {
 }
 
 func (t *table) at(state, sym uint16) uint16 {
+	if t.dense != nil {
+		col := sym - t.base
+		if col >= t.cols {
+			return 0
+		}
+		return t.dense[t.rowOff[state]+uint32(col)]
+	}
+	return t.atSparse(state, sym)
+}
+
+func (t *table) atSparse(state, sym uint16) uint16 {
 	w := t.words[int(t.row[state])*t.width+int(sym>>6)]
 	bit := uint64(1) << (sym & 63)
 	if w.bits&bit == 0 {
@@ -303,8 +327,8 @@ func decode(data []byte) (*Language, error) {
 		}
 		l.cells = append(l.cells, c)
 	}
-	l.onToken = r.table(len(l.modes), len(l.symbols))
-	l.onRule = r.table(len(l.modes), len(l.symbols))
+	l.onToken = r.table(len(l.modes), len(l.symbols), 0, l.tokens)
+	l.onRule = r.table(len(l.modes), len(l.symbols), l.tokens, len(l.symbols))
 	l.charClasses(r)
 	l.main = r.lexer(l.classes)
 	l.keywords = r.lexer(l.classes)
@@ -314,18 +338,47 @@ func decode(data []byte) (*Language, error) {
 	return l, r.err
 }
 
-func (r *reader) table(states, symbols int) table {
-	t := table{row: make([]uint16, states), width: (symbols + 63) / 64}
+func (r *reader) table(states, symbols, colStart, colEnd int) table {
+	rowIdx := make([]uint16, states)
 	rows := 0
-	for i := range t.row {
+	for i := range rowIdx {
 		if back := r.int(); back == 0 {
-			t.row[i] = uint16(rows)
+			rowIdx[i] = uint16(rows)
 			rows++
 		} else {
-			t.row[i] = uint16(rows - back)
+			rowIdx[i] = uint16(rows - back)
 		}
 	}
 	values := list(r, r.u16)
+	cols := colEnd - colStart
+	if cols > 0 && rows*cols <= maxDenseEntries {
+		rowOff := make([]uint32, states)
+		for i, ri := range rowIdx {
+			rowOff[i] = uint32(ri) * uint32(cols)
+		}
+		dense := make([]uint16, rows*cols)
+		for i := range rows {
+			off := i * cols
+			for n := r.size(); n > 0; n-- {
+				if len(values) == 0 {
+					r.err = errors.New("missing table values")
+					return table{}
+				}
+				sym := 0
+				for k := r.size(); k > 0; k-- {
+					if sym += r.int(); sym < colStart || sym >= colEnd {
+						r.err = errors.New("bad table entry")
+						return table{}
+					}
+					dense[off+sym-colStart] = values[0]
+				}
+				values = values[1:]
+			}
+		}
+		return table{dense: dense, rowOff: rowOff, base: uint16(colStart), cols: uint16(cols)}
+	}
+
+	t := table{row: rowIdx, width: (symbols + 63) / 64}
 	t.words = make([]tableWord, rows*t.width)
 	line := make([]uint16, t.width*64)
 	for i := range rows {
