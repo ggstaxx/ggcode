@@ -2,6 +2,7 @@ package treesitter
 
 import (
 	"strings"
+	"unsafe"
 
 	"github.com/ggstaxx/ggcode/syntax"
 	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
@@ -55,6 +56,9 @@ type rawCapture struct {
 	start, end, root uint32
 	index, pattern   uint16
 }
+
+// Compile-time check that rawCapture remains 16 bytes for shift16.Copy.
+var _ [16]byte = [unsafe.Sizeof(rawCapture{})]byte{}
 
 // injectionRange is a node whose text is in another language.
 type injectionRange struct {

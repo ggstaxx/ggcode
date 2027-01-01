@@ -1,6 +1,11 @@
 package lr
 
-import "unsafe"
+import (
+	"slices"
+	"unsafe"
+
+	"github.com/ggstaxx/ggcode/treesitter/internal/shift16"
+)
 
 // Node is a visible syntax node, packed to 16 bytes (four per 64-byte cache
 // line) so {Start, End, Next, Symbol|meta} fits in one 128-bit SIMD register.
@@ -136,15 +141,13 @@ func (w *flattener) copy(n *parseNode, id uint32, alias, field uint16, pos uint3
 			return true
 		}
 		from := uint32(len(t.Nodes))
-		t.Nodes = append(t.Nodes, w.old.Nodes[k.index:k.index+count]...)
-		if moved, later := pos-k.start, from-k.index; moved != 0 || later != 0 {
-			nodes := t.Nodes[from:]
-			for i := range nodes {
-				nodes[i].Start += moved
-				nodes[i].End += moved
-				nodes[i].Next += later
-			}
+		need := int(from + count)
+		if cap(t.Nodes) < need {
+			t.Nodes = slices.Grow(t.Nodes, int(count))
 		}
+		t.Nodes = t.Nodes[:need]
+		moved, later := pos-k.start, from-k.index
+		shift16.Copy(t.Nodes[from:], w.old.Nodes[k.index:k.index+count], moved, moved, later)
 		w.segments = append(w.segments, Segment{from, from + count, k.index, int(pos) - int(k.start)})
 		return true
 	}

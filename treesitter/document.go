@@ -7,6 +7,7 @@ import (
 
 	"github.com/ggstaxx/ggcode/syntax"
 	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
+	"github.com/ggstaxx/ggcode/treesitter/internal/shift16"
 )
 
 // document is a text that changes. It keeps what highlighting found out about
@@ -338,15 +339,22 @@ func (w *worker) highlightAgain(set *langSet, b *budget, d *document, src string
 	captures := p.spareCaps[:0]
 	k := 0
 	err = w.run(highlights, tree, src, 0, len(src), segments, func(s lr.Segment) {
+		endRoot := s.Old + s.To - s.From
 		for k < len(p.captures) && p.captures[k].root < s.Old {
 			k++
 		}
-		for ; k < len(p.captures) && p.captures[k].root < s.Old+s.To-s.From; k++ {
-			c := p.captures[k]
-			c.start += uint32(s.Offset)
-			c.end += uint32(s.Offset)
-			c.root += s.From - s.Old
-			captures = append(captures, c)
+		start := k
+		for k < len(p.captures) && p.captures[k].root < endRoot {
+			k++
+		}
+		if count := k - start; count > 0 {
+			base := len(captures)
+			if cap(captures) < base+count {
+				captures = slices.Grow(captures, count)
+			}
+			captures = captures[:base+count]
+			off := uint32(s.Offset)
+			shift16.Copy(captures[base:], p.captures[start:k], off, off, s.From-s.Old)
 		}
 	}, func(_ int, _ uint32, caps []rawCapture, _ []lr.Capture) {
 		captures = highlights.appendCaptures(captures, caps, 0, len(src))
