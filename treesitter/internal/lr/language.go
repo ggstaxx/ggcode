@@ -112,10 +112,20 @@ const (
 	gotoSelf = 0xffff
 )
 
+// maxASCIIStates caps direct [state*128 + byte] ASCII lexer tables (~1 MiB).
+const maxASCIIStates = 4096
+
+type selfLoop struct {
+	mask [2]uint64 // ASCII bytes (0..127, excluding '\n') that loop state -> state
+	skip bool      // true iff looped transitions carry nextSkip
+}
+
 type lexer struct {
-	accept []uint16
-	eof    []uint16 // next state plus one at the end of input
-	next   []uint16 // by state and character class: next state plus one
+	accept    []uint16
+	eof       []uint16   // next state plus one at the end of input
+	next      []uint16   // by state and character class: next state plus one
+	asciiNext []uint16   // direct [state*128 + c] for ASCII when len(accept) <= maxASCIIStates
+	self      []selfLoop // per-state ASCII self-loop fast-skip mask
 }
 
 type lexMode struct{ lex, external, reserved uint16 }
@@ -330,8 +340,8 @@ func decode(data []byte) (*Language, error) {
 	l.onToken = r.table(len(l.modes), len(l.symbols), 0, l.tokens)
 	l.onRule = r.table(len(l.modes), len(l.symbols), l.tokens, len(l.symbols))
 	l.charClasses(r)
-	l.main = r.lexer(l.classes)
-	l.keywords = r.lexer(l.classes)
+	l.main = r.lexer(l.classes, &l.ascii)
+	l.keywords = r.lexer(l.classes, &l.ascii)
 	if r.err == nil && len(r.b) > 0 {
 		r.err = fmt.Errorf("%d trailing bytes", len(r.b))
 	}
@@ -477,9 +487,13 @@ func (l *Language) charClasses(r *reader) {
 	}
 }
 
-func (r *reader) lexer(classes int) lexer {
+func (r *reader) lexer(classes int, ascii *[utf8.RuneSelf]uint16) lexer {
 	n := r.size()
-	x := lexer{make([]uint16, n), make([]uint16, n), make([]uint16, n*classes)}
+	x := lexer{
+		accept: make([]uint16, n),
+		eof:    make([]uint16, n),
+		next:   make([]uint16, n*classes),
+	}
 	for i := range n {
 		x.accept[i] = r.u16() - 1
 		x.eof[i] = r.u16()
@@ -495,6 +509,36 @@ func (r *reader) lexer(classes int) lexer {
 			}
 			if r.err != nil {
 				return x
+			}
+		}
+	}
+	if n > 0 && n <= maxASCIIStates {
+		x.asciiNext = make([]uint16, n*utf8.RuneSelf)
+		x.self = make([]selfLoop, n)
+		for s := range n {
+			row := x.next[s*classes : (s+1)*classes]
+			dst := x.asciiNext[s*utf8.RuneSelf : (s+1)*utf8.RuneSelf]
+			selfNormal := uint16(s + 1)
+			selfSkipVal := selfNormal | nextSkip
+			var normMask, skipMask [2]uint64
+			for c := range utf8.RuneSelf {
+				v := row[ascii[c]]
+				dst[c] = v
+				if c == '\n' {
+					continue
+				}
+				if v == selfNormal {
+					normMask[c>>6] |= 1 << (c & 63)
+				} else if v == selfSkipVal {
+					skipMask[c>>6] |= 1 << (c & 63)
+				}
+			}
+			normCnt := bits.OnesCount64(normMask[0]) + bits.OnesCount64(normMask[1])
+			skipCnt := bits.OnesCount64(skipMask[0]) + bits.OnesCount64(skipMask[1])
+			if skipCnt > normCnt {
+				x.self[s] = selfLoop{mask: skipMask, skip: true}
+			} else if normCnt > 0 {
+				x.self[s] = selfLoop{mask: normMask, skip: false}
 			}
 		}
 	}

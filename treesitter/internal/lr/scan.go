@@ -214,57 +214,126 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 
 	accept := x.accept
 	next := x.next
+	asciiNext := x.asciiNext
+	self := x.self
 	ascii := &lang.ascii
 	classes := uint32(lang.classes)
 	n := uint32(len(text))
 
-	for {
-		if a := accept[state]; a != noToken {
-			sym, ok = a, true
-			endBytes, endRows, marked = posBytes, posRows, true
-		}
-		if posBytes >= n {
-			to := x.eof[state]
+	if asciiNext != nil {
+		for {
+			if a := accept[state]; a != noToken {
+				sym, ok = a, true
+				endBytes, endRows, marked = posBytes, posRows, true
+			}
+			if posBytes >= n {
+				to := x.eof[state]
+				if to == 0 {
+					break
+				}
+				state = to - 1
+				continue
+			}
+			c := text[posBytes]
+			if c < utf8.RuneSelf {
+				to := asciiNext[uint32(state)<<7|uint32(c)]
+				if to == 0 {
+					break
+				}
+				if c == '\n' {
+					posRows++
+				}
+				posBytes++
+				if to&nextSkip != 0 {
+					startBytes, startRows = posBytes, posRows
+					to &^= nextSkip
+				}
+				nextState := to - 1
+				if nextState == state {
+					if sl := self[state]; sl.mask[0]|sl.mask[1] != 0 {
+						runStart := posBytes
+						for posBytes < n {
+							ch := text[posBytes]
+							if ch >= utf8.RuneSelf || sl.mask[ch>>6]&(uint64(1)<<(ch&63)) == 0 {
+								break
+							}
+							posBytes++
+						}
+						if sl.skip && posBytes != runStart {
+							startBytes, startRows = posBytes, posRows
+						}
+					}
+				}
+				state = nextState
+				continue
+			}
+			r, w := utf8.DecodeRuneInString(text[posBytes:])
+			var class uint16
+			if r == utf8.RuneError && w == 1 {
+				class = lang.badClass
+			} else {
+				class = lang.class(r)
+			}
+			to := next[uint32(state)*classes+uint32(class)]
 			if to == 0 {
 				break
 			}
-			state = to - 1
-			continue
-		}
-		c := text[posBytes]
-		if c < utf8.RuneSelf {
-			to := next[uint32(state)*classes+uint32(ascii[c])]
-			if to == 0 {
-				break
-			}
-			if c == '\n' {
-				posRows++
-			}
-			posBytes++
+			posBytes += uint32(w)
 			if to&nextSkip != 0 {
 				startBytes, startRows = posBytes, posRows
 				to &^= nextSkip
 			}
 			state = to - 1
-			continue
 		}
-		r, w := utf8.DecodeRuneInString(text[posBytes:])
-		var class uint16
-		if r == utf8.RuneError && w == 1 {
-			class = lang.badClass
-		} else {
-			class = lang.class(r)
+	} else {
+		for {
+			if a := accept[state]; a != noToken {
+				sym, ok = a, true
+				endBytes, endRows, marked = posBytes, posRows, true
+			}
+			if posBytes >= n {
+				to := x.eof[state]
+				if to == 0 {
+					break
+				}
+				state = to - 1
+				continue
+			}
+			c := text[posBytes]
+			if c < utf8.RuneSelf {
+				to := next[uint32(state)*classes+uint32(ascii[c])]
+				if to == 0 {
+					break
+				}
+				if c == '\n' {
+					posRows++
+				}
+				posBytes++
+				if to&nextSkip != 0 {
+					startBytes, startRows = posBytes, posRows
+					to &^= nextSkip
+				}
+				state = to - 1
+				continue
+			}
+			r, w := utf8.DecodeRuneInString(text[posBytes:])
+			var class uint16
+			if r == utf8.RuneError && w == 1 {
+				class = lang.badClass
+			} else {
+				class = lang.class(r)
+			}
+			to := next[uint32(state)*classes+uint32(class)]
+			if to == 0 {
+				break
+			}
+			posBytes += uint32(w)
+			if to&nextSkip != 0 {
+				startBytes, startRows = posBytes, posRows
+				to &^= nextSkip
+			}
+			state = to - 1
 		}
-		to := next[uint32(state)*classes+uint32(class)]
-		if to == 0 {
-			break
-		}
-		posBytes += uint32(w)
-		if to&nextSkip != 0 {
-			startBytes, startRows = posBytes, posRows
-			to &^= nextSkip
-		}
-		state = to - 1
 	}
 
 	l.Token, l.stuck = 0, 0
