@@ -84,7 +84,7 @@ func (p *Parser) Parse(lang *Language, src string, t *Tree) error {
 	} else if p.scanner == nil && lang.newScanner != nil {
 		p.scanner = lang.newScanner()
 	}
-	p.forest.reset(lang)
+	p.forest.reset(lang, len(src))
 	p.old.root, p.old.active = 0, false
 	if err := p.run(src); err != nil {
 		return err

@@ -1,6 +1,9 @@
 package lr
 
-import "slices"
+import (
+	"slices"
+	"unsafe"
+)
 
 // Error costs, in the units of the reference implementation.
 const (
@@ -29,13 +32,13 @@ const (
 
 // parseNode is a node of the trees under construction, hidden ones
 // included. Nodes are immutable once another node or the stack refers to
-// them, so versions of the stack can share them.
+// them, so versions of the stack can share them. Packed to 64 bytes (one cache
+// line) to avoid split-line loads during parsing and flattening.
 type parseNode struct {
 	pad, size   span // white space before the node, and the node itself
 	first       uint32
 	count       uint32 // children are forest.kids[first:first+count]
 	cost        uint32
-	visible     uint32 // visible children, looking through hidden ones
 	descendants uint32 // visible nodes below
 	prec        int32
 	scanner     uint32 // state of the external scanner after this token
@@ -49,6 +52,9 @@ type parseNode struct {
 	production  uint16
 	flags       nodeFlags
 }
+
+var _ [64]byte = [unsafe.Sizeof(parseNode{})]byte{}
+var _ [0]struct{} = [isVisible - 1]struct{}{}
 
 // progress is the number of nodes this one adds to a stack version.
 func (n *parseNode) progress() uint32 {
@@ -72,8 +78,13 @@ type forest struct {
 	scannerIDs map[string]uint32
 }
 
-func (f *forest) reset(l *Language) {
+func (f *forest) reset(l *Language, srcLen int) {
 	f.lang = l
+	if cap(f.nodes) == 0 {
+		want := min(srcLen/3+16, 1<<20)
+		f.nodes = make([]parseNode, 0, want)
+		f.kids = make([]uint32, 0, want)
+	}
 	f.nodes = append(f.nodes[:0], parseNode{})
 	f.kids = f.kids[:0]
 	clear(f.scanners)
@@ -92,14 +103,7 @@ func (f *forest) add(n parseNode) uint32 {
 }
 
 func (f *forest) token(sym uint16, pad, size span, state uint16, flags nodeFlags) uint32 {
-	if visible, named := f.lang.visibleNamed(sym); visible {
-		flags |= isVisible
-		if named {
-			flags |= isNamed
-		}
-	} else if named {
-		flags |= isNamed
-	}
+	flags |= f.lang.symbolFlags(sym)
 	if sym == symEnd {
 		flags |= isExtra
 	}
@@ -124,24 +128,51 @@ func (f *forest) node(sym uint16, children []uint32, production uint16) uint32 {
 // nodeAt creates a node whose children are the end of f.kids from first on.
 func (f *forest) nodeAt(sym uint16, first uint32, production uint16) uint32 {
 	kids := f.kids[first:]
-	n := parseNode{first: first, count: uint32(len(kids)), sym: sym, production: production}
-	if visible, named := f.lang.visibleNamed(sym); visible {
-		n.flags |= isVisible
-		if named {
-			n.flags |= isNamed
-		}
-	} else if named {
-		n.flags |= isNamed
+	nodes := f.nodes
+	n := parseNode{
+		first:      first,
+		count:      uint32(len(kids)),
+		sym:        sym,
+		production: production,
+		flags:      f.lang.symbolFlags(sym),
 	}
 	isErr := sym >= symErrorRepeat
 	aliases := f.lang.productions[production].aliases
-	index := 0
 	end, read := uint32(0), uint32(0)
+	if !isErr && len(aliases) == 0 {
+		for i, id := range kids {
+			c := &nodes[id]
+			if i == 0 {
+				n.pad, n.size, n.leaf, n.entry = c.pad, c.size, c.leaf, c.entry
+			} else {
+				n.size.bytes += c.pad.bytes + c.size.bytes
+				n.size.rows += c.pad.rows + c.size.rows
+			}
+			if c.need > end {
+				n.need = max(n.need, needAfter(c.need, end))
+			}
+			end += c.pad.bytes + c.size.bytes
+			read = max(read, end+c.reach)
+			n.flags |= c.flags & (fromScanner | changesScanner | usesColumn | hasFork)
+			if c.cost != 0 {
+				n.cost += c.cost
+				if c.sym == symErrorRepeat {
+					// This node pays for the same text again below.
+					n.cost -= errorExtent(c.size)
+				}
+			}
+			n.prec += c.prec
+			n.descendants += c.descendants + uint32(c.flags&isVisible)
+		}
+		n.reach = read - end
+		return f.add(n)
+	}
+	index := 0
 	if len(kids) > 0 {
-		n.entry = f.nodes[kids[0]].entry
+		n.entry = nodes[kids[0]].entry
 	}
 	for i, id := range kids {
-		c := &f.nodes[id]
+		c := &nodes[id]
 		if i == 0 {
 			n.pad, n.size, n.leaf = c.pad, c.size, c.leaf
 		} else {
@@ -162,16 +193,13 @@ func (f *forest) nodeAt(sym uint16, first uint32, production uint16) uint32 {
 			if c.flags&isVisible != 0 {
 				n.cost += costSkippedTree
 			} else if c.count > 0 {
-				n.cost += costSkippedTree * c.visible
+				n.cost += costSkippedTree * f.visibleChildren(id)
 			}
 		}
 		n.prec += c.prec
 		n.descendants += c.descendants
 		if !extra && index < len(aliases) && aliases[index] != 0 && c.sym != symEnd || c.flags&isVisible != 0 {
 			n.descendants++
-			n.visible++
-		} else {
-			n.visible += c.visible
 		}
 		if !extra {
 			index++
@@ -182,6 +210,34 @@ func (f *forest) nodeAt(sym uint16, first uint32, production uint16) uint32 {
 		n.cost += errorExtent(n.size)
 	}
 	return f.add(n)
+}
+
+// visibleChildren counts direct visible children looking through hidden nodes.
+// Used only during error recovery when computing skipped-tree error cost.
+func (f *forest) visibleChildren(id uint32) uint32 {
+	var total uint32
+	var buf [32]uint32
+	todo := append(buf[:0], id)
+	for len(todo) > 0 {
+		cur := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		n := &f.nodes[cur]
+		aliases := f.lang.productions[n.production].aliases
+		index := 0
+		for _, cid := range f.kids[n.first : n.first+n.count] {
+			c := &f.nodes[cid]
+			extra := c.flags&isExtra != 0
+			if !extra && index < len(aliases) && aliases[index] != 0 && c.sym != symEnd || c.flags&isVisible != 0 {
+				total++
+			} else if c.count > 0 {
+				todo = append(todo, cid)
+			}
+			if !extra {
+				index++
+			}
+		}
+	}
+	return total
 }
 
 // compare orders trees by shape, as the last resort between two parses.
