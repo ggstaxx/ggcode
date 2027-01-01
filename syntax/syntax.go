@@ -367,6 +367,69 @@ func SpansOf(length int, spans []Span) Highlights {
 	return &spanHighlights{length: length, spans: norm}
 }
 
+// shiftedHighlights is an O(1) lazy view over a compactHighlights adjusted by
+// a single (or coalesced contiguous) edit, avoiding O(N) span copies on the UI
+// thread during rapid typing before an asynchronous re-parse completes.
+type shiftedHighlights struct {
+	base    *compactHighlights
+	length  int
+	eStart  uint32
+	eOldEnd uint32
+	eNewEnd uint32
+}
+
+func (h *shiftedHighlights) Len() int { return h.length }
+
+func (h *shiftedHighlights) Spans(dst []Span, from, to int) []Span {
+	if h == nil || h.base == nil || len(h.base.spans) == 0 {
+		return dst
+	}
+	from = max(0, min(from, h.length))
+	to = max(from, min(to, h.length))
+	if from >= to {
+		return dst
+	}
+	spans := h.base.spans
+	origLen := len(dst)
+	emit := func(start, end int, tok Token) {
+		if start >= end || tok == TokenPlain {
+			return
+		}
+		if len(dst) > origLen && dst[len(dst)-1].End == start && dst[len(dst)-1].Token == tok {
+			dst[len(dst)-1].End = end
+			return
+		}
+		dst = append(dst, Span{Start: start, End: end, Token: tok})
+	}
+
+	if from < int(h.eStart) {
+		ufrom := uint32(from)
+		leftEnd := min(uint32(to), h.eStart)
+		lo := sort.Search(len(spans), func(i int) bool { return spans[i].end > ufrom })
+		for i := lo; i < len(spans) && spans[i].start < leftEnd; i++ {
+			s := spans[i]
+			emit(int(max(s.start, ufrom)), int(min(s.end, leftEnd)), s.token)
+		}
+	}
+
+	if to > int(h.eNewEnd) {
+		delta := int64(h.eNewEnd) - int64(h.eOldEnd)
+		rStart := max(from, int(h.eNewEnd))
+		baseStart := uint32(int64(rStart) - delta)
+		baseEnd := int64(to) - delta
+		lo := sort.Search(len(spans), func(i int) bool { return spans[i].end > baseStart })
+		for i := lo; i < len(spans) && int64(spans[i].start) < baseEnd; i++ {
+			s := spans[i]
+			sStart := int(int64(max(s.start, h.eOldEnd)) + delta)
+			sEnd := int(int64(s.end) + delta)
+			emit(max(sStart, rStart), min(sEnd, to), s.token)
+		}
+	}
+	return dst
+}
+
+const lazyShiftMinSpans = 64
+
 // Shift returns a new Highlights snapshot with spans adjusted across edit so
 // edited code retains coherent colors while an asynchronous re-parse runs.
 func Shift(h Highlights, edit InputEdit) Highlights {
@@ -381,8 +444,62 @@ func Shift(h Highlights, edit InputEdit) Highlights {
 	if newLen <= 0 {
 		return &compactHighlights{}
 	}
-	if ch, ok := h.(*compactHighlights); ok && newLen <= math.MaxUint32 {
-		return shiftCompact(ch, edit, newLen)
+	if newLen <= math.MaxUint32 {
+		switch cur := h.(type) {
+		case *compactHighlights:
+			if len(cur.spans) == 0 {
+				return &compactHighlights{length: newLen}
+			}
+			if len(cur.spans) >= lazyShiftMinSpans {
+				return &shiftedHighlights{
+					base:    cur,
+					length:  newLen,
+					eStart:  uint32(edit.Start),
+					eOldEnd: uint32(edit.OldEnd),
+					eNewEnd: uint32(edit.NewEnd),
+				}
+			}
+			return shiftCompact(cur, edit, newLen)
+		case *shiftedHighlights:
+			e2Start, e2OldEnd, e2NewEnd := uint32(edit.Start), uint32(edit.OldEnd), uint32(edit.NewEnd)
+			if e2Start <= cur.eNewEnd && e2OldEnd >= cur.eStart {
+				// Coalesce overlapping/contiguous edits (typing, backspace, delete) in O(1).
+				newStart := min(cur.eStart, e2Start)
+				newOldEnd := cur.eOldEnd
+				if e2OldEnd > cur.eNewEnd {
+					newOldEnd += e2OldEnd - cur.eNewEnd
+				}
+				newNewEnd := e2NewEnd
+				if cur.eNewEnd > e2OldEnd {
+					newNewEnd += cur.eNewEnd - e2OldEnd
+				}
+				return &shiftedHighlights{
+					base:    cur.base,
+					length:  newLen,
+					eStart:  newStart,
+					eOldEnd: newOldEnd,
+					eNewEnd: newNewEnd,
+				}
+			}
+			// Disjoint edit: materialize prior shift once, then wrap lazily.
+			mat := shiftCompact(cur.base, InputEdit{
+				Start:  int(cur.eStart),
+				OldEnd: int(cur.eOldEnd),
+				NewEnd: int(cur.eNewEnd),
+			}, cur.length)
+			if ch, ok := mat.(*compactHighlights); ok {
+				if len(ch.spans) >= lazyShiftMinSpans {
+					return &shiftedHighlights{
+						base:    ch,
+						length:  newLen,
+						eStart:  e2Start,
+						eOldEnd: e2OldEnd,
+						eNewEnd: e2NewEnd,
+					}
+				}
+				return shiftCompact(ch, edit, newLen)
+			}
+		}
 	}
 	src := h.Spans(nil, 0, oldLen)
 	if len(src) == 0 {

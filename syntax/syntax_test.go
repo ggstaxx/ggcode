@@ -3,7 +3,9 @@ package syntax_test
 import (
 	"context"
 	"image/color"
+	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ggstaxx/ggcode/syntax"
@@ -205,4 +207,119 @@ func TestChainIsComparableAndOrdered(t *testing.T) {
 	if s2 := hl2.Spans(nil, 0, 6); len(s2) != 1 || s2[0].Token != syntax.TokenString {
 		t.Fatalf("sql spans = %+v", s2)
 	}
+}
+
+func TestShiftLazyMatchesEagerReference(t *testing.T) {
+	t.Parallel()
+	const docLen = 2000
+	tokens := []syntax.Token{syntax.TokenKeyword, syntax.TokenVariable, syntax.TokenOperator, syntax.TokenString, syntax.TokenNumber}
+	var initSpans []syntax.Span
+	for pos, i := 0, 0; pos+6 < docLen; i++ {
+		initSpans = append(initSpans, syntax.Span{Start: pos, End: pos + 5, Token: tokens[i%len(tokens)]})
+		pos += 7
+	}
+	rng := rand.New(rand.NewPCG(42, 99))
+
+	applyRef := func(cells []syntax.Token, ed syntax.InputEdit) []syntax.Token {
+		ins := make([]syntax.Token, ed.NewEnd-ed.Start)
+		out := make([]syntax.Token, 0, len(cells)+(ed.NewEnd-ed.OldEnd))
+		out = append(out, cells[:ed.Start]...)
+		out = append(out, ins...)
+		out = append(out, cells[ed.OldEnd:]...)
+		return out
+	}
+	spansFromRef := func(cells []syntax.Token, from, to int) []syntax.Span {
+		from = max(0, min(from, len(cells)))
+		to = max(from, min(to, len(cells)))
+		var out []syntax.Span
+		for i := from; i < to; {
+			if cells[i] == syntax.TokenPlain {
+				i++
+				continue
+			}
+			j := i + 1
+			for j < to && cells[j] == cells[i] {
+				j++
+			}
+			out = append(out, syntax.Span{Start: i, End: j, Token: cells[i]})
+			i = j
+		}
+		return out
+	}
+
+	for trial := range 50 {
+		hl := syntax.SpansOf(docLen, initSpans)
+		cells := make([]syntax.Token, docLen)
+		for _, s := range initSpans {
+			for i := s.Start; i < s.End; i++ {
+				cells[i] = s.Token
+			}
+		}
+		cursor := rng.IntN(len(cells))
+		for step := range 15 {
+			var ed syntax.InputEdit
+			switch rng.IntN(5) {
+			case 0, 1:
+				n := rng.IntN(5) + 1
+				ed = syntax.InputEdit{Start: cursor, OldEnd: cursor, NewEnd: cursor + n}
+				cursor += n
+			case 2:
+				del := min(cursor, rng.IntN(4)+1)
+				ed = syntax.InputEdit{Start: cursor - del, OldEnd: cursor, NewEnd: cursor - del}
+				cursor -= del
+			case 3:
+				del := min(len(cells)-cursor, rng.IntN(4)+1)
+				ed = syntax.InputEdit{Start: cursor, OldEnd: cursor + del, NewEnd: cursor}
+			case 4:
+				s := rng.IntN(len(cells) + 1)
+				oe := min(len(cells), s+rng.IntN(20))
+				ne := s + rng.IntN(20)
+				ed = syntax.InputEdit{Start: s, OldEnd: oe, NewEnd: ne}
+				cursor = ne
+			}
+			hl = syntax.Shift(hl, ed)
+			cells = applyRef(cells, ed)
+			if hl.Len() != len(cells) {
+				t.Fatalf("trial=%d step=%d: Len=%d want %d", trial, step, hl.Len(), len(cells))
+			}
+			queries := [][2]int{
+				{0, len(cells)},
+				{max(0, ed.Start-15), min(len(cells), ed.NewEnd+15)},
+				{ed.Start, min(len(cells), ed.NewEnd+10)},
+				{max(0, ed.Start-10), ed.Start},
+			}
+			for _, q := range queries {
+				got := hl.Spans(nil, q[0], q[1])
+				want := spansFromRef(cells, q[0], q[1])
+				if !slices.Equal(got, want) {
+					t.Fatalf("trial=%d step=%d edit=%+v range=%v:\ngot  %v\nwant %v", trial, step, ed, q, got, want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkShiftLarge(b *testing.B) {
+	const nSpans = 20_000
+	spans := make([]syntax.Span, nSpans)
+	for i := range spans {
+		spans[i] = syntax.Span{Start: i * 6, End: i*6 + 4, Token: syntax.TokenKeyword}
+	}
+	base := syntax.SpansOf(nSpans*6, spans)
+	ed := syntax.InputEdit{Start: nSpans * 3, OldEnd: nSpans * 3, NewEnd: nSpans*3 + 1}
+
+	b.Run("shift_only", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			_ = syntax.Shift(base, ed)
+		}
+	})
+	b.Run("shift_and_viewport_4KB", func(b *testing.B) {
+		b.ReportAllocs()
+		var buf []syntax.Span
+		for range b.N {
+			h := syntax.Shift(base, ed)
+			buf = h.Spans(buf[:0], nSpans*3-2048, nSpans*3+2048)
+		}
+	})
 }
