@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/ggstaxx/ggcode/syntax"
 	"github.com/ggstaxx/ggcode/treesitter/internal/lr"
@@ -109,26 +111,96 @@ func (d *document) update(ctx context.Context, e *Engine, b *budget, src string,
 
 	inner := overlay{spans: sc.inner[:0], out: sc.merged[:0]}
 	complete := true
+
+	// Fan out stale sub-document updates across engine workers when there are
+	// multiple non-trivial injections to highlight (e.g. Markdown code blocks).
+	staleCount, staleBytes := 0, 0
 	for i, p := range parts {
-		sub := d.inner[i]
-		if !sub.valid {
-			text := p.text
-			if len(p.pieces) == 1 {
-				text = strings.Clone(text) // it must not keep the whole text alive
-			}
-			if err := sub.update(ctx, e, b, text, depth+1); err != nil {
-				if isAbortError(err) {
-					clear(parts)
-					sc.parts, sc.pieces = parts[:0], pieces[:0]
-					sc.outer, sc.inner, sc.merged = outer[:0], inner.spans[:0], inner.out[:0]
-					return err
-				}
-				complete = false // leave it out, but try again next time
-				continue
-			}
-			complete = complete && sub.valid
+		if !d.inner[i].valid {
+			staleCount++
+			staleBytes += len(p.text)
 		}
-		outer = inner.add(outer, sub.spans, p.pieces)
+	}
+	if e.cfg.workers > 1 && staleCount >= 2 && staleBytes >= 1024 {
+		var nextIdx atomic.Int64
+		var abortErr atomic.Pointer[error]
+		var incomplete atomic.Bool
+		numWorkers := min(staleCount, e.cfg.workers)
+		var wg sync.WaitGroup
+		wg.Add(numWorkers)
+		for range numWorkers {
+			go func() {
+				defer wg.Done()
+				for {
+					if abortErr.Load() != nil {
+						return
+					}
+					i := int(nextIdx.Add(1) - 1)
+					if i >= len(parts) {
+						return
+					}
+					sub := d.inner[i]
+					if sub.valid {
+						continue
+					}
+					p := &parts[i]
+					text := p.text
+					if len(p.pieces) == 1 {
+						text = strings.Clone(text) // it must not keep the whole text alive
+					}
+					if err := sub.update(ctx, e, b, text, depth+1); err != nil {
+						if isAbortError(err) {
+							e := err
+							abortErr.CompareAndSwap(nil, &e)
+							return
+						}
+						sub.spans = nil
+						incomplete.Store(true)
+						continue
+					}
+					if !sub.valid {
+						incomplete.Store(true)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if ep := abortErr.Load(); ep != nil {
+			clear(parts)
+			sc.parts, sc.pieces = parts[:0], pieces[:0]
+			sc.outer, sc.inner, sc.merged = outer[:0], inner.spans[:0], inner.out[:0]
+			return *ep
+		}
+		if incomplete.Load() {
+			complete = false
+		}
+		for i, p := range parts {
+			if sub := d.inner[i]; len(sub.spans) > 0 {
+				outer = inner.add(outer, sub.spans, p.pieces)
+			}
+		}
+	} else {
+		for i, p := range parts {
+			sub := d.inner[i]
+			if !sub.valid {
+				text := p.text
+				if len(p.pieces) == 1 {
+					text = strings.Clone(text) // it must not keep the whole text alive
+				}
+				if err := sub.update(ctx, e, b, text, depth+1); err != nil {
+					if isAbortError(err) {
+						clear(parts)
+						sc.parts, sc.pieces = parts[:0], pieces[:0]
+						sc.outer, sc.inner, sc.merged = outer[:0], inner.spans[:0], inner.out[:0]
+						return err
+					}
+					complete = false // leave it out, but try again next time
+					continue
+				}
+				complete = complete && sub.valid
+			}
+			outer = inner.add(outer, sub.spans, p.pieces)
+		}
 	}
 	merged := inner.flush(outer)
 	norm := syntax.NormalizeSpans(merged, len(src))

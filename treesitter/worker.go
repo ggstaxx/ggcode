@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ggstaxx/ggcode/syntax"
@@ -153,12 +154,13 @@ type worker struct {
 
 // budget enforces the step limit, wall-clock timeout, and context cancellation
 // shared across a highlight call and all of its nested language injections.
+// Safe for concurrent use by parallel injection workers.
 type budget struct {
 	ctx      context.Context
 	limit    uint64
-	used     uint64
+	used     atomic.Uint64
 	deadline time.Time
-	err      error
+	err      atomic.Pointer[error]
 	fn       func(int) error
 }
 
@@ -172,21 +174,26 @@ func newBudget(ctx context.Context, cfg *engineConfig) *budget {
 	return b
 }
 
+func (b *budget) setErr(err error) error {
+	e := err
+	b.err.CompareAndSwap(nil, &e)
+	return *b.err.Load()
+}
+
 func (b *budget) check(steps int) error {
-	if b.err != nil {
-		return b.err
+	if ep := b.err.Load(); ep != nil {
+		return *ep
 	}
-	if b.used += uint64(steps); b.limit > 0 && b.used > b.limit {
-		b.err = ErrStepLimit
-		return b.err
+	if steps > 0 {
+		if used := b.used.Add(uint64(steps)); b.limit > 0 && used > b.limit {
+			return b.setErr(ErrStepLimit)
+		}
 	}
 	if err := b.ctx.Err(); err != nil {
-		b.err = err
-		return b.err
+		return b.setErr(err)
 	}
 	if !b.deadline.IsZero() && time.Now().After(b.deadline) {
-		b.err = ErrTimeout
-		return b.err
+		return b.setErr(ErrTimeout)
 	}
 	return nil
 }
