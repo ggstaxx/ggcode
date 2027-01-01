@@ -213,14 +213,11 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 	marked := false
 
 	accept := x.accept
-	next := x.next
 	asciiNext := x.asciiNext
-	self := x.self
-	ascii := &lang.ascii
-	classes := uint32(lang.classes)
 	n := uint32(len(text))
 
 	if asciiNext != nil {
+		selfMask := x.selfMask
 		for {
 			if a := accept[state]; a != noToken {
 				sym, ok = a, true
@@ -246,25 +243,23 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 				posBytes++
 				if to&nextSkip != 0 {
 					startBytes, startRows = posBytes, posRows
-					to &^= nextSkip
 				}
-				nextState := to - 1
-				if nextState == state {
-					if sl := self[state]; sl.mask[0]|sl.mask[1] != 0 {
-						runStart := posBytes
-						for posBytes < n {
-							ch := text[posBytes]
-							if ch >= utf8.RuneSelf || sl.mask[ch>>6]&(uint64(1)<<(ch&63)) == 0 {
-								break
-							}
-							posBytes++
+				if to&nextSelf != 0 {
+					mask := selfMask[state]
+					runStart := posBytes
+					for posBytes < n {
+						ch := text[posBytes]
+						if ch >= utf8.RuneSelf || mask[ch>>6]&(uint64(1)<<(ch&63)) == 0 {
+							break
 						}
-						if sl.skip && posBytes != runStart {
-							startBytes, startRows = posBytes, posRows
-						}
+						posBytes++
 					}
+					if to&nextSelfSkip != 0 && posBytes != runStart {
+						startBytes, startRows = posBytes, posRows
+					}
+					continue
 				}
-				state = nextState
+				state = (to & nextStateMask) - 1
 				continue
 			}
 			r, w := utf8.DecodeRuneInString(text[posBytes:])
@@ -274,7 +269,7 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 			} else {
 				class = lang.class(r)
 			}
-			to := next[uint32(state)*classes+uint32(class)]
+			to := x.next[uint32(state)*uint32(lang.classes)+uint32(class)]
 			if to == 0 {
 				break
 			}
@@ -286,6 +281,9 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 			state = to - 1
 		}
 	} else {
+		next := x.next
+		ascii := &lang.ascii
+		classes := uint32(lang.classes)
 		for {
 			if a := accept[state]; a != noToken {
 				sym, ok = a, true
@@ -384,7 +382,7 @@ func (x *lexer) matchWord(lang *Language, l *Lexer, end uint32) (sym uint16, mat
 				sym, matchEnd, ok = a, pos, true
 			}
 			pos++
-			state = (to &^ nextSkip) - 1
+			state = (to & nextStateMask) - 1
 		}
 	}
 
@@ -407,7 +405,7 @@ func (x *lexer) matchWord(lang *Language, l *Lexer, end uint32) (sym uint16, mat
 				break
 			}
 			pos++
-			state = (to &^ nextSkip) - 1
+			state = (to & nextStateMask) - 1
 			continue
 		}
 		r, w := utf8.DecodeRuneInString(text[pos:])

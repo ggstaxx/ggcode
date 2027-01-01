@@ -98,6 +98,7 @@ func (t *table) at(state, sym uint16) uint16 {
 	return t.atSparse(state, sym)
 }
 
+//go:noinline
 func (t *table) atSparse(state, sym uint16) uint16 {
 	w := t.words[int(t.row[state])*t.width+int(sym>>6)]
 	bit := uint64(1) << (sym & 63)
@@ -108,24 +109,23 @@ func (t *table) atSparse(state, sym uint16) uint16 {
 }
 
 const (
-	nextSkip = 1 << 15 // the character precedes the token
-	gotoSelf = 0xffff
+	nextSkip     = 1 << 15 // the character precedes the token
+	nextSelf     = 1 << 14 // asciiNext only: destination loops on itself with selfMask
+	nextSelfSkip = 1 << 13 // asciiNext only: selfMask transitions carry nextSkip
+	nextStateMask = (1 << 13) - 1
+	gotoSelf     = 0xffff
 )
 
 // maxASCIIStates caps direct [state*128 + byte] ASCII lexer tables (~1 MiB).
+// Must stay <= nextStateMask (8191) so nextSelf/nextSelfSkip fit in uint16.
 const maxASCIIStates = 4096
-
-type selfLoop struct {
-	mask [2]uint64 // ASCII bytes (0..127, excluding '\n') that loop state -> state
-	skip bool      // true iff looped transitions carry nextSkip
-}
 
 type lexer struct {
 	accept    []uint16
-	eof       []uint16   // next state plus one at the end of input
-	next      []uint16   // by state and character class: next state plus one
-	asciiNext []uint16   // direct [state*128 + c] for ASCII when len(accept) <= maxASCIIStates
-	self      []selfLoop // per-state ASCII self-loop fast-skip mask
+	eof       []uint16    // next state plus one at the end of input
+	next      []uint16    // by state and character class: next state plus one
+	asciiNext []uint16    // direct [state*128 + c] for ASCII when len(accept) <= maxASCIIStates
+	selfMask  [][2]uint64 // per-state ASCII self-loop fast-skip bitmask (16B/state)
 }
 
 type lexMode struct{ lex, external, reserved uint16 }
@@ -514,7 +514,7 @@ func (r *reader) lexer(classes int, ascii *[utf8.RuneSelf]uint16) lexer {
 	}
 	if n > 0 && n <= maxASCIIStates {
 		x.asciiNext = make([]uint16, n*utf8.RuneSelf)
-		x.self = make([]selfLoop, n)
+		x.selfMask = make([][2]uint64, n)
 		for s := range n {
 			row := x.next[s*classes : (s+1)*classes]
 			dst := x.asciiNext[s*utf8.RuneSelf : (s+1)*utf8.RuneSelf]
@@ -535,10 +535,20 @@ func (r *reader) lexer(classes int, ascii *[utf8.RuneSelf]uint16) lexer {
 			}
 			normCnt := bits.OnesCount64(normMask[0]) + bits.OnesCount64(normMask[1])
 			skipCnt := bits.OnesCount64(skipMask[0]) + bits.OnesCount64(skipMask[1])
+			var flag uint16
 			if skipCnt > normCnt {
-				x.self[s] = selfLoop{mask: skipMask, skip: true}
+				x.selfMask[s] = skipMask
+				flag = nextSelf | nextSelfSkip
 			} else if normCnt > 0 {
-				x.self[s] = selfLoop{mask: normMask, skip: false}
+				x.selfMask[s] = normMask
+				flag = nextSelf
+			}
+			if flag != 0 {
+				for c := range utf8.RuneSelf {
+					if dst[c]&nextStateMask == selfNormal {
+						dst[c] |= flag
+					}
+				}
 			}
 		}
 	}
