@@ -244,6 +244,7 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 				if to&nextSkip != 0 {
 					startBytes, startRows = posBytes, posRows
 				}
+				state = (to & nextStateMask) - 1
 				if to&nextSelf != 0 {
 					mask := selfMask[state]
 					runStart := posBytes
@@ -257,9 +258,7 @@ func (x *lexer) match(lang *Language, l *Lexer, state uint16) (sym uint16, ok bo
 					if to&nextSelfSkip != 0 && posBytes != runStart {
 						startBytes, startRows = posBytes, posRows
 					}
-					continue
 				}
-				state = (to & nextStateMask) - 1
 				continue
 			}
 			r, w := utf8.DecodeRuneInString(text[posBytes:])

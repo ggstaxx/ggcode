@@ -503,6 +503,7 @@ func (r *reader) lexer(classes int, ascii *[utf8.RuneSelf]uint16) lexer {
 	if n > 0 && n <= maxASCIIStates {
 		x.asciiNext = make([]uint16, n*utf8.RuneSelf)
 		x.selfMask = make([][2]uint64, n)
+		selfFlags := make([]uint16, n)
 		for s := range n {
 			row := x.next[s*classes : (s+1)*classes]
 			dst := x.asciiNext[s*utf8.RuneSelf : (s+1)*utf8.RuneSelf]
@@ -523,19 +524,21 @@ func (r *reader) lexer(classes int, ascii *[utf8.RuneSelf]uint16) lexer {
 			}
 			normCnt := bits.OnesCount64(normMask[0]) + bits.OnesCount64(normMask[1])
 			skipCnt := bits.OnesCount64(skipMask[0]) + bits.OnesCount64(skipMask[1])
-			var flag uint16
 			if skipCnt > normCnt {
 				x.selfMask[s] = skipMask
-				flag = nextSelf | nextSelfSkip
+				selfFlags[s] = nextSelf | nextSelfSkip
 			} else if normCnt > 0 {
 				x.selfMask[s] = normMask
-				flag = nextSelf
+				selfFlags[s] = nextSelf
 			}
-			if flag != 0 {
-				for c := range utf8.RuneSelf {
-					if dst[c]&nextStateMask == selfNormal {
-						dst[c] |= flag
-					}
+		}
+		// Tag every transition whose destination state has a self-loop mask so
+		// entering an identifier/whitespace/comment/string state immediately
+		// fast-scans from byte 1 without a second outer-loop iteration.
+		for i, v := range x.asciiNext {
+			if target := v & nextStateMask; target != 0 {
+				if flag := selfFlags[target-1]; flag != 0 {
+					x.asciiNext[i] = v | flag
 				}
 			}
 		}
