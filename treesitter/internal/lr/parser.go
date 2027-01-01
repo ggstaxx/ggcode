@@ -155,17 +155,9 @@ func (p *Parser) advance(v int) {
 	look := p.cachedToken(lexState, pos, external)
 	var c cell
 	from := state // where the action c is from
-	choose := func() {
-		sym := f.nodes[look].sym
-		c = l.cell(lexState, sym)
-		if from = lexState; lexState != state && !l.mustShift(c) {
-			// The first token after a node that was reused, apart from extras.
-			c, from = l.cell(state, sym), state
-		}
-	}
 	needToken := look == 0
 	if p.clean = false; !needToken {
-		choose()
+		c, from = l.chooseCell(state, lexState, f.nodes[look].sym)
 	}
 	for {
 		if needToken {
@@ -175,7 +167,7 @@ func (p *Parser) advance(v int) {
 			p.clean = true
 			if look != 0 {
 				p.cached.token, p.cached.external, p.cached.pos = look, external, pos
-				choose()
+				c, from = l.chooseCell(state, lexState, f.nodes[look].sym)
 			} else {
 				// At the end of an extra rule the only action is filed under the
 				// end of input.
@@ -186,8 +178,52 @@ func (p *Parser) advance(v int) {
 			return
 		}
 		p.look = look
-		reduced, version := false, -1
 		only := c.choices == 1 && len(s.heads) == 1
+		if only && c.count == 1 {
+			a := l.actions[c.first]
+			switch a.kind {
+			case actReduce:
+				if p.reduceOnly(a, look == 0) {
+					state = s.top(v).state
+					if look == 0 {
+						needToken = true
+					} else {
+						c = l.cell(state, f.nodes[look].leaf)
+					}
+					continue
+				}
+				if to := p.reduce(v, a, look == 0); to >= 0 {
+					s.replace(to, v)
+					state = s.top(v).state
+					if look == 0 {
+						needToken = true
+					} else {
+						c = l.cell(state, f.nodes[look].leaf)
+					}
+					continue
+				}
+				s.heads[v].status = headHalted
+				return
+			case actShift:
+				if !a.repetition {
+					look = f.withExtra(look, false)
+					p.settleToken(&f.nodes[look], pos)
+					if p.old.active {
+						if id := p.reuse(v, from, look); id != 0 {
+							p.shiftOld(v, id)
+							return
+						}
+					}
+					s.push(v, look, a.target)
+					s.top(v).lexAs = 0
+					if f.nodes[look].flags&fromScanner != 0 {
+						s.heads[v].external = look
+					}
+					return
+				}
+			}
+		}
+		reduced, version := false, -1
 		if !only {
 			p.beginFork(s.heads[v].node)
 		}
@@ -255,14 +291,7 @@ func (p *Parser) advance(v int) {
 				// The keyword means nothing here, but a word would.
 				word := *n
 				word.sym, word.leaf = l.word, l.word
-				word.flags &^= isVisible | isNamed
-				visible, named := l.visibleNamed(l.word)
-				if visible {
-					word.flags |= isVisible
-				}
-				if named {
-					word.flags |= isNamed
-				}
+				word.flags = word.flags&^(isVisible|isNamed) | l.symbolFlags(l.word)
 				look = f.add(word)
 				p.clean = false
 				continue

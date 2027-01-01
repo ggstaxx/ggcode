@@ -459,6 +459,15 @@ func (l *Language) cell(state, sym uint16) cell {
 	return l.cells[l.onToken.at(state, sym)]
 }
 
+func (l *Language) chooseCell(state, lexState, sym uint16) (c cell, from uint16) {
+	c, from = l.cell(lexState, sym), lexState
+	if lexState != state && !l.mustShift(c) {
+		// The first token after a node that was reused, apart from extras.
+		return l.cell(state, sym), state
+	}
+	return c, from
+}
+
 func (l *Language) actionsOf(c cell) []action { return l.actions[c.first:][:c.count] }
 
 // mustShift reports whether the only possible action is to shift.

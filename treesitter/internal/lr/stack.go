@@ -10,6 +10,13 @@ const maxLinks = 8
 
 type stackLink struct{ node, tree uint32 }
 
+// moreLinks stores up to maxLinks-1 additional links inline without heap
+// pointers, avoiding a per-node slice allocation on every GLR merge.
+type moreLinks struct {
+	n     uint8
+	links [maxLinks - 1]stackLink
+}
+
 // stackNode is a state together with the tree that led to it.
 type stackNode struct {
 	link  stackLink
@@ -48,7 +55,7 @@ type stackHead struct {
 
 type stack struct {
 	nodes     []stackNode
-	more      [][]stackLink
+	more      []moreLinks
 	heads     []stackHead
 	trees     *forest
 	slices    []stackSlice
@@ -64,8 +71,12 @@ type stack struct {
 func (s *stack) reset() {
 	s.nodes = append(s.nodes[:0], stackNode{base: true, state: 1})
 	s.more = s.more[:0]
+	var summary []summaryEntry
+	if len(s.heads) > 0 {
+		summary = s.heads[0].summary[:0]
+	}
 	clear(s.heads)
-	s.heads = append(s.heads[:0], stackHead{})
+	s.heads = append(s.heads[:0], stackHead{summary: summary})
 	s.treeArena = s.treeArena[:0]
 	s.linkedFrom, s.linkedTo = ^uint32(0), 0
 }
@@ -88,14 +99,14 @@ func (s *stack) links(n *stackNode) int {
 	case n.more == 0:
 		return 1
 	}
-	return 1 + len(s.more[n.more-1])
+	return 1 + int(s.more[n.more-1].n)
 }
 
 func (s *stack) linkAt(n *stackNode, i int) *stackLink {
 	if i == 0 {
 		return &n.link
 	}
-	return &s.more[n.more-1][i-1]
+	return &s.more[n.more-1].links[i-1]
 }
 
 func (s *stack) push(v int, tree uint32, state uint16) {
@@ -242,10 +253,12 @@ func (s *stack) addLink(to uint32, link stackLink) {
 		return
 	}
 	if n.more == 0 {
-		s.more = append(s.more, nil)
+		s.more = append(s.more, moreLinks{})
 		n.more = uint32(len(s.more))
 	}
-	s.more[n.more-1] = append(s.more[n.more-1], link)
+	ml := &s.more[n.more-1]
+	ml.links[ml.n] = link
+	ml.n++
 	s.linkedFrom, s.linkedTo = min(s.linkedFrom, to), max(s.linkedTo, link.node)
 	count := from.count
 	if link.tree != 0 {
@@ -307,6 +320,9 @@ func (s *stack) walk(v int, mode popMode, goal int) []stackSlice {
 	}
 	s.iters = append(s.iters[:0], stackIter{node: s.heads[v].node, trees: s.allocIterTrees(nil)})
 	var summary []summaryEntry
+	if mode == popSummary {
+		summary = s.heads[v].summary[:0]
+	}
 	found := false
 	for len(s.iters) > 0 {
 		for i, size := 0, len(s.iters); i < size; i++ {
