@@ -222,6 +222,9 @@ func decode(data []byte) (*Language, error) {
 		return s
 	})
 	l.fields = list(r, r.string)
+	if len(l.fields) > int(nodeFieldMask) {
+		return nil, errors.New("too many fields")
+	}
 	l.tokens = r.int()
 	l.word = r.u16()
 	l.productions = list(r, func() production {

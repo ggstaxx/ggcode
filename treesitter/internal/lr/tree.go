@@ -1,13 +1,28 @@
 package lr
 
-// Node is a visible syntax node.
+import "unsafe"
+
+// Node is a visible syntax node, packed to 16 bytes (four per 64-byte cache
+// line) so {Start, End, Next, Symbol|meta} fits in one 128-bit SIMD register.
 type Node struct {
 	Start, End uint32 // byte offsets
 	Next       uint32 // index of the first node after this one's descendants
 	Symbol     uint16
-	Field      uint16 // 1-based, 0 if none
-	Flags      NodeFlags
+	meta       uint16 // low 13 bits: 1-based field (0..8191); high 3 bits: NodeFlags
 }
+
+var _ [16]byte = [unsafe.Sizeof(Node{})]byte{}
+
+const (
+	nodeFieldMask  uint16 = 0x1fff
+	nodeFlagsShift        = 13
+)
+
+// Field returns the 1-based field index, or 0 if none.
+func (n Node) Field() uint16 { return n.meta & nodeFieldMask }
+
+// Flags returns the node's visibility and error-recovery flags.
+func (n Node) Flags() NodeFlags { return NodeFlags(n.meta >> nodeFlagsShift) }
 
 type NodeFlags uint8
 
@@ -146,7 +161,7 @@ func (w *flattener) enter(f *forest, id uint32, alias, field uint16, pos uint32,
 	out := int32(-1)
 	if alias != 0 || n.flags&isVisible != 0 {
 		out = int32(len(t.Nodes))
-		node := Node{Start: pos, End: pos + n.size.bytes, Next: uint32(out) + 1, Symbol: n.sym, Field: field}
+		node := Node{Start: pos, End: pos + n.size.bytes, Next: uint32(out) + 1, Symbol: n.sym}
 		named := n.flags&isNamed != 0
 		if alias != 0 {
 			node.Symbol = alias
@@ -154,15 +169,17 @@ func (w *flattener) enter(f *forest, id uint32, alias, field uint16, pos uint32,
 		} else if n.sym != symError {
 			node.Symbol = f.lang.symbols[n.sym].public
 		}
+		var flags NodeFlags
 		if named {
-			node.Flags |= Named
+			flags |= Named
 		}
 		if n.flags&isExtra != 0 {
-			node.Flags |= Extra
+			flags |= Extra
 		}
 		if n.flags&isMissing != 0 {
-			node.Flags |= Missing
+			flags |= Missing
 		}
+		node.meta = (field & nodeFieldMask) | uint16(flags)<<nodeFlagsShift
 		t.Nodes = append(t.Nodes, node)
 		field = 0
 	}

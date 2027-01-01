@@ -88,13 +88,13 @@ func sexp(l *lr.Language, t *lr.Tree) string {
 	var node func(i uint32) uint32
 	node = func(i uint32) uint32 {
 		n := &t.Nodes[i]
-		named := n.Flags&lr.Named != 0
+		named := n.Flags()&lr.Named != 0
 		if named {
 			if b.Len() > 0 {
 				b.WriteByte(' ')
 			}
-			if n.Field != 0 {
-				b.WriteString(l.FieldName(n.Field) + ":")
+			if f := n.Field(); f != 0 {
+				b.WriteString(l.FieldName(f) + ":")
 			}
 			b.WriteString("(" + l.SymbolName(n.Symbol))
 		}

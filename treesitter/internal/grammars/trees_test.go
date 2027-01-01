@@ -123,11 +123,12 @@ func dumpTree(l *lr.Language, t *lr.Tree) []byte {
 		}
 		n := &t.Nodes[i]
 		field := "-"
-		if n.Field != 0 {
-			field = l.FieldName(n.Field)
+		if f := n.Field(); f != 0 {
+			field = l.FieldName(f)
 		}
+		flags := n.Flags()
 		fmt.Fprintf(&b, "%d %d %d %s %d%d%d %s\n", len(ends), n.Start, n.End, l.SymbolName(n.Symbol),
-			b2i(n.Flags&lr.Named != 0), b2i(n.Flags&lr.Missing != 0), b2i(n.Flags&lr.Extra != 0), field)
+			b2i(flags&lr.Named != 0), b2i(flags&lr.Missing != 0), b2i(flags&lr.Extra != 0), field)
 		ends = append(ends, n.Next)
 	}
 	return b.Bytes()

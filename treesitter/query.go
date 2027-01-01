@@ -198,7 +198,7 @@ func (q *compiledQuery) appendInjections(set *langSet, out []injectionRange, pat
 		if !all {
 			n := nodes[i].Node
 			for k := n + 1; k < tree.Nodes[n].Next; k = tree.Nodes[k].Next {
-				if c := &tree.Nodes[k]; c.End > c.Start && (q.helix && !unnamed || c.Flags&lr.Named != 0) {
+				if c := &tree.Nodes[k]; c.End > c.Start && (q.helix && !unnamed || c.Flags()&lr.Named != 0) {
 					r.holes = append(r.holes, textRange{int(c.Start) - r.start, int(c.End) - r.start})
 				}
 			}

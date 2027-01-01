@@ -132,7 +132,7 @@ func outline(l *lr.Language, t *lr.Tree, at int) string {
 	var b strings.Builder
 	for i := max(0, at-3); i < min(len(t.Nodes), at+4); i++ {
 		n := t.Nodes[i]
-		fmt.Fprintf(&b, "%s[%d-%d]f%d>%d ", l.SymbolName(n.Symbol), n.Start, n.End, n.Field, n.Next)
+		fmt.Fprintf(&b, "%s[%d-%d]f%d>%d ", l.SymbolName(n.Symbol), n.Start, n.End, n.Field(), n.Next)
 	}
 	return b.String()
 }

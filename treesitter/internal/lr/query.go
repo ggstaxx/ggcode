@@ -750,7 +750,7 @@ func (m *Matcher) match(f frame, fixed bool) {
 	if len(f.seq) == 0 {
 		if f.last {
 			for c := f.at; c < f.end; c = m.nodes[c].Next {
-				if m.nodes[c].Flags&Named != 0 {
+				if m.nodes[c].Flags()&Named != 0 {
 					return
 				}
 			}
@@ -828,7 +828,7 @@ func (m *Matcher) one(e *element, f *frame, fixed bool) {
 	before := m.found
 	for c := f.at; c < f.end; {
 		n := &m.nodes[c]
-		named := n.Flags&Named != 0
+		named := n.Flags()&Named != 0
 		if m.accepts(e, c, n) {
 			caps := len(m.caps)
 			for _, id := range e.captures {
@@ -887,7 +887,7 @@ func (m *Matcher) accepts(e *element, i uint32, n *Node) bool {
 	case matchNothing:
 		return false
 	case matchNamed:
-		if n.Flags&Named == 0 || n.Symbol == symError {
+		if n.Flags()&Named == 0 || n.Symbol == symError {
 			return false
 		}
 	case matchAny:
@@ -895,12 +895,12 @@ func (m *Matcher) accepts(e *element, i uint32, n *Node) bool {
 			return false
 		}
 	}
-	if e.field != 0 && n.Field != e.field {
+	if e.field != 0 && n.Field() != e.field {
 		return false
 	}
 	if len(e.without) > 0 {
 		for c := i + 1; c < n.Next; c = m.nodes[c].Next {
-			if slices.Contains(e.without, m.nodes[c].Field) {
+			if slices.Contains(e.without, m.nodes[c].Field()) {
 				return false
 			}
 		}

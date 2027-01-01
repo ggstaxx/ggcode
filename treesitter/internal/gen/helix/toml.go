@@ -67,7 +67,7 @@ func (r *tomlReader) text(i uint32) string {
 func (r *tomlReader) children(i uint32) func(func(uint32) bool) {
 	return func(yield func(uint32) bool) {
 		for c := i + 1; c < r.tree.Nodes[i].Next; c = r.tree.Nodes[c].Next {
-			if r.tree.Nodes[c].Flags&lr.Named != 0 && !yield(c) {
+			if r.tree.Nodes[c].Flags()&lr.Named != 0 && !yield(c) {
 				return
 			}
 		}
