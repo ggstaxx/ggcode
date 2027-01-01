@@ -112,18 +112,7 @@ func (l *Lexer) Column() uint32 {
 			return l.colCount
 		}
 		seg := l.text[l.colByte:pos]
-		ascii := true
-		hasNL := false
-		for i := 0; i < len(seg); i++ {
-			c := seg[i]
-			if c == '\n' {
-				hasNL = true
-				break
-			}
-			if c >= utf8.RuneSelf {
-				ascii = false
-			}
-		}
+		ascii, hasNL := scanASCIIAndNewline(seg)
 		if !hasNL {
 			if ascii {
 				l.colCount += uint32(len(seg))
@@ -144,6 +133,34 @@ func (l *Lexer) Column() uint32 {
 	n := countRunesBackward(l.text, lineStart, pos)
 	l.colValid, l.colStart, l.colByte, l.colCount = true, lineStart, pos, n
 	return n
+}
+
+// scanASCIIAndNewline checks whether s contains any '\n' and whether all bytes
+// are ASCII (< 0x80), processing 8 bytes per word via SWAR.
+func scanASCIIAndNewline(s string) (ascii, hasNL bool) {
+	ascii = true
+	i := 0
+	for ; i+8 <= len(s); i += 8 {
+		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+		if w&0x8080808080808080 != 0 {
+			ascii = false
+		}
+		x := w ^ 0x0a0a0a0a0a0a0a0a
+		if (x-0x0101010101010101)&^x&0x8080808080808080 != 0 {
+			return ascii, true
+		}
+	}
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' {
+			return ascii, true
+		}
+		if c >= utf8.RuneSelf {
+			ascii = false
+		}
+	}
+	return ascii, false
 }
 
 func countRunesBackward(text string, from, to uint32) uint32 {

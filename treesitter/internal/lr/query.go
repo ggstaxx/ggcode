@@ -3,6 +3,7 @@ package lr
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 )
@@ -37,8 +38,10 @@ type Pattern struct {
 	// their name. The query does not evaluate them.
 	Predicates [][]PredicateArg
 
-	seq  []element
-	last bool // anchored at the end
+	seq    []element
+	last   bool // anchored at the end
+	leaf   bool // single non-optional, non-repeated leaf element with no children
+	direct bool // leaf whose symbol match is guaranteed by bySymbol/onError
 }
 
 // PredicateArg is a capture or, if Capture is negative, a string.
@@ -51,6 +54,7 @@ type elementKind uint8
 
 const (
 	matchSymbol elementKind = iota
+	matchSymbolSet
 	matchAny
 	matchNamed
 	matchGroup
@@ -60,18 +64,20 @@ const (
 )
 
 type element struct {
-	kind     elementKind
-	sym      uint16
-	syms     []uint16 // for matchSubtype
-	field    uint16
-	anchored bool // no named sibling may be skipped before it
-	optional bool
-	repeated bool
-	captures []uint16
-	captured bool     // it or something inside is captured
-	without  []uint16 // fields the node must not have
-	seq      []element
-	last     bool // the last of seq must be the last named child
+	kind       elementKind
+	sym        uint16
+	syms       []uint16 // for matchSubtype
+	symBits    []uint64 // for matchSymbolSet
+	matchError bool     // for matchSymbolSet when symError is included
+	field      uint16
+	anchored   bool // no named sibling may be skipped before it
+	optional   bool
+	repeated   bool
+	captures   []uint16
+	captured   bool     // it or something inside is captured
+	without    []uint16 // fields the node must not have
+	seq        []element
+	last       bool // the last of seq must be the last named child
 }
 
 // QueryError reports a query that cannot be compiled.
@@ -117,8 +123,117 @@ func NewQuery(l *Language, src string) (q *Query, err error) {
 			p.fail("empty pattern")
 		}
 	}
+	p.q.optimize()
 	p.q.index(l)
 	return p.q, nil
+}
+
+// optimize collapses flat symbol-only alternations (such as keyword/operator
+// lists in highlights.scm) into O(1) bitset checks.
+func (q *Query) optimize() {
+	var visit func(seq []element)
+	visit = func(seq []element) {
+		for i := range seq {
+			e := &seq[i]
+			visit(e.seq)
+			if e.kind == matchOneOf {
+				collapseOneOf(e)
+			}
+		}
+	}
+	for i := range q.Patterns {
+		visit(q.Patterns[i].seq)
+	}
+}
+
+func collapseOneOf(e *element) {
+	if len(e.seq) < 2 {
+		return
+	}
+	var caps []uint16
+	haveCaps := false
+	maxSym := uint16(0)
+	hasError := false
+	hasRegular := false
+	for i := range e.seq {
+		a := &e.seq[i]
+		if a.optional || a.repeated || len(a.seq) > 0 || a.last || len(a.without) > 0 || a.field != e.field {
+			return
+		}
+		if a.kind == matchNothing {
+			continue
+		}
+		if !haveCaps {
+			caps, haveCaps = a.captures, true
+		} else if !slices.Equal(a.captures, caps) {
+			return
+		}
+		switch a.kind {
+		case matchSymbol:
+			if a.sym == symError {
+				hasError = true
+			} else {
+				hasRegular = true
+				maxSym = max(maxSym, a.sym)
+			}
+		case matchSubtype:
+			for _, s := range a.syms {
+				if s == symError {
+					hasError = true
+				} else {
+					hasRegular = true
+					maxSym = max(maxSym, s)
+				}
+			}
+		default:
+			return
+		}
+	}
+	if !hasRegular && !hasError {
+		e.kind = matchNothing
+		e.seq = nil
+		return
+	}
+	var symBits []uint64
+	if hasRegular {
+		symBits = make([]uint64, int(maxSym>>6)+1)
+	}
+	seenError := false
+	addSym := func(s uint16) bool {
+		if s == symError {
+			if seenError {
+				return false // duplicate: preserve original multi-report semantics
+			}
+			seenError = true
+			return true
+		}
+		w, bit := int(s>>6), uint64(1)<<(s&63)
+		if symBits[w]&bit != 0 {
+			return false
+		}
+		symBits[w] |= bit
+		return true
+	}
+	for i := range e.seq {
+		switch a := &e.seq[i]; a.kind {
+		case matchSymbol:
+			if !addSym(a.sym) {
+				return
+			}
+		case matchSubtype:
+			for _, s := range a.syms {
+				if !addSym(s) {
+					return
+				}
+			}
+		}
+	}
+	e.kind = matchSymbolSet
+	e.symBits = symBits
+	e.matchError = seenError
+	e.captures = caps
+	e.captured = len(caps) > 0
+	e.seq = nil
 }
 
 func (p *queryParser) fail(format string, args ...any) {
@@ -414,7 +529,20 @@ func (p *queryParser) predicate() bool {
 func (q *Query) index(l *Language) {
 	q.bySymbol = make([][]uint16, len(l.symbols))
 	for i := range q.Patterns {
-		seq := q.Patterns[i].seq
+		p := &q.Patterns[i]
+		seq := p.seq
+		if len(seq) == 1 && !p.last {
+			e := &seq[0]
+			if !e.optional && !e.repeated && len(e.seq) == 0 && !e.last {
+				switch e.kind {
+				case matchSymbol, matchSymbolSet, matchSubtype:
+					p.leaf = true
+					p.direct = e.field == 0 && len(e.without) == 0
+				case matchNamed, matchAny:
+					p.leaf = true
+				}
+			}
+		}
 		q.siblings = q.siblings || len(seq) > 1 || seq[0].kind == matchGroup || seq[0].repeated
 		var syms []uint16
 		any := false
@@ -424,6 +552,17 @@ func (q *Query) index(l *Language) {
 				switch e := &seq[i]; e.kind {
 				case matchSymbol:
 					syms = append(syms, e.sym)
+				case matchSymbolSet:
+					if e.matchError {
+						syms = append(syms, symError)
+					}
+					for w, word := range e.symBits {
+						for word != 0 {
+							b := bits.TrailingZeros64(word)
+							syms = append(syms, uint16(w<<6|b))
+							word &= word - 1
+						}
+					}
 				case matchSubtype:
 					syms = append(syms, e.syms...)
 				case matchNothing:
@@ -526,12 +665,26 @@ func (m *Matcher) Run(q *Query, t *Tree, from, to int, segments []Segment, skip 
 			direct := q.onError
 			if n.Symbol != symError {
 				direct = q.bySymbol[n.Symbol]
-				for _, p := range q.anywhere {
-					m.start(&q.Patterns[p], int(p), i, n.Next, end, inside)
+				for _, pid := range q.anywhere {
+					p := &q.Patterns[pid]
+					if p.leaf {
+						if inside {
+							m.matchLeaf(p, int(pid), i, n, false)
+						}
+					} else {
+						m.start(p, int(pid), i, n.Next, end, inside)
+					}
 				}
 			}
-			for _, p := range direct {
-				m.start(&q.Patterns[p], int(p), i, n.Next, end, inside)
+			for _, pid := range direct {
+				p := &q.Patterns[pid]
+				if p.leaf {
+					if inside {
+						m.matchLeaf(p, int(pid), i, n, p.direct)
+					}
+				} else {
+					m.start(p, int(pid), i, n.Next, end, inside)
+				}
 			}
 			if m.err != nil {
 				return m.err
@@ -547,6 +700,28 @@ func (m *Matcher) Run(q *Query, t *Tree, from, to int, segments []Segment, skip 
 		m.err = m.Check(m.steps)
 	}
 	return m.err
+}
+
+func (m *Matcher) matchLeaf(p *Pattern, id int, node uint32, n *Node, guaranteed bool) {
+	if m.steps += 2; m.steps >= opsPerCheck {
+		if m.Check != nil && m.err == nil {
+			m.err = m.Check(m.steps)
+		}
+		m.steps = 0
+	}
+	if m.err != nil {
+		return
+	}
+	e := &p.seq[0]
+	if !guaranteed && !m.accepts(e, node, n) {
+		return
+	}
+	m.caps = m.caps[:0]
+	for _, cid := range e.captures {
+		m.caps = append(m.caps, Capture{cid, node})
+	}
+	m.err = m.report(id, node, m.caps)
+	m.caps = m.caps[:0]
 }
 
 func (m *Matcher) start(p *Pattern, id int, node, next, end uint32, inside bool) {
@@ -607,10 +782,40 @@ func (m *Matcher) one(e *element, f *frame, fixed bool) {
 	depth := len(m.frames)
 	switch e.kind {
 	case matchOneOf:
+		next := m.rest(e, f, f.at)
+		m.frames = append(m.frames[:depth], next)
+		var fixedSym uint16
+		hasFixed := fixed && f.at < f.end
+		if hasFixed {
+			fixedSym = m.nodes[f.at].Symbol
+		}
 		for i := range e.seq {
+			alt := &e.seq[i]
+			if hasFixed && !alt.optional {
+				switch alt.kind {
+				case matchSymbol:
+					if alt.sym != fixedSym {
+						continue
+					}
+				case matchSymbolSet:
+					if fixedSym == symError {
+						if !alt.matchError {
+							continue
+						}
+					} else if w := int(fixedSym >> 6); w >= len(alt.symBits) || alt.symBits[w]&(uint64(1)<<(fixedSym&63)) == 0 {
+						continue
+					}
+				case matchNothing:
+					continue
+				}
+			}
 			// Continue with the rest of f after the chosen alternative.
-			m.frames = append(m.frames[:depth], m.rest(e, f, f.at))
+			m.frames = m.frames[:depth+1]
+			m.frames[depth] = next
 			m.match(frame{seq: e.seq[i : i+1], inline: true, at: f.at, end: f.end, then: int32(depth)}, fixed)
+			if m.err != nil {
+				break
+			}
 		}
 		m.frames = m.frames[:depth]
 		return
@@ -665,6 +870,14 @@ func (m *Matcher) accepts(e *element, i uint32, n *Node) bool {
 	switch e.kind {
 	case matchSymbol:
 		if n.Symbol != e.sym {
+			return false
+		}
+	case matchSymbolSet:
+		if n.Symbol == symError {
+			if !e.matchError {
+				return false
+			}
+		} else if w := int(n.Symbol >> 6); w >= len(e.symBits) || e.symBits[w]&(uint64(1)<<(n.Symbol&63)) == 0 {
 			return false
 		}
 	case matchSubtype:

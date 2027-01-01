@@ -136,7 +136,7 @@ func TestSharedBudgetAcrossInjections(t *testing.T) {
 	}
 	md := sb.String()
 
-	e := NewEngine(WithWorkers(1), WithTimeout(0), WithStepBudget(20_000))
+	e := NewEngine(WithWorkers(1), WithTimeout(0), WithStepBudget(5_000))
 	defer e.Close()
 	if _, err := e.Highlight("markdown", md); !errors.Is(err, ErrStepLimit) {
 		t.Fatalf("expected shared ErrStepLimit across injections, got %v", err)

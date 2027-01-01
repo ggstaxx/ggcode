@@ -106,9 +106,15 @@ func (p *Parser) Update(lang *Language, src string, old, t *Tree) ([]Segment, er
 
 // difference finds the smallest range that turns a into b.
 func difference(a, b string) (start, endA, endB uint32) {
-	const block = 64
+	const (
+		big   = 4096
+		block = 64
+	)
 	n := min(len(a), len(b))
 	i := 0
+	for i+big <= n && a[i:i+big] == b[i:i+big] {
+		i += big
+	}
 	for i+block <= n && a[i:i+block] == b[i:i+block] {
 		i += block
 	}
@@ -117,6 +123,9 @@ func difference(a, b string) (start, endA, endB uint32) {
 	}
 	k := 0
 	n -= i
+	for k+big <= n && a[len(a)-k-big:len(a)-k] == b[len(b)-k-big:len(b)-k] {
+		k += big
+	}
 	for k+block <= n && a[len(a)-k-block:len(a)-k] == b[len(b)-k-block:len(b)-k] {
 		k += block
 	}

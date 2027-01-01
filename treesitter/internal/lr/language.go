@@ -60,23 +60,27 @@ type cell struct {
 	reusable bool
 }
 
+type tableWord struct {
+	bits  uint64
+	first uint32 // index into val of the first entry of this word
+}
+
 // table is a sparse table by state and symbol. A bitmap for each row tells
 // which entries exist; their values are stored without gaps.
 type table struct {
 	row   []uint16 // by state; states with equal rows share one
 	width int      // bitmap words per row
-	bits  []uint64
-	first []uint32 // index into val of the first entry of each word
+	words []tableWord
 	val   []uint16
 }
 
 func (t *table) at(state, sym uint16) uint16 {
-	i := int(t.row[state])*t.width + int(sym>>6)
-	word, bit := t.bits[i], uint64(1)<<(sym&63)
-	if word&bit == 0 {
+	w := t.words[int(t.row[state])*t.width+int(sym>>6)]
+	bit := uint64(1) << (sym & 63)
+	if w.bits&bit == 0 {
 		return 0
 	}
-	return t.val[int(t.first[i])+bits.OnesCount64(word&(bit-1))]
+	return t.val[int(w.first)+bits.OnesCount64(w.bits&(bit-1))]
 }
 
 const (
@@ -303,11 +307,10 @@ func (r *reader) table(states, symbols int) table {
 		}
 	}
 	values := list(r, r.u16)
-	t.bits = make([]uint64, rows*t.width)
-	t.first = make([]uint32, len(t.bits))
+	t.words = make([]tableWord, rows*t.width)
 	line := make([]uint16, t.width*64)
 	for i := range rows {
-		row := t.bits[i*t.width:][:t.width]
+		row := t.words[i*t.width:][:t.width]
 		for n := r.size(); n > 0; n-- {
 			if len(values) == 0 {
 				r.err = errors.New("missing table values")
@@ -320,13 +323,13 @@ func (r *reader) table(states, symbols int) table {
 					return t
 				}
 				line[sym] = values[0]
-				row[sym>>6] |= 1 << (sym & 63)
+				row[sym>>6].bits |= 1 << (sym & 63)
 			}
 			values = values[1:]
 		}
-		for k, word := range row {
-			t.first[i*t.width+k] = uint32(len(t.val))
-			for ; word != 0; word &= word - 1 {
+		for k := range row {
+			row[k].first = uint32(len(t.val))
+			for word := row[k].bits; word != 0; word &= word - 1 {
 				t.val = append(t.val, line[k<<6|bits.TrailingZeros64(word)])
 			}
 		}
